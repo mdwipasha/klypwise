@@ -94,6 +94,62 @@ export function formatTimecodeInput(seconds: number): string {
 }
 
 /**
+ * Nudges a timecode value by `deltaSeconds`, clamped strictly within `[minSeconds, maxSeconds]`.
+ */
+export function nudgeTimecode(
+  seconds: number,
+  deltaSeconds: number,
+  minSeconds = 0,
+  maxSeconds = MAX_TIMECODE_SECONDS
+): number {
+  const safeMin = Number.isFinite(minSeconds) && minSeconds >= 0 ? minSeconds : 0;
+  const safeMax = Number.isFinite(maxSeconds) && maxSeconds >= safeMin ? maxSeconds : safeMin;
+  const base = Number.isFinite(seconds) ? seconds : safeMin;
+  const delta = Number.isFinite(deltaSeconds) ? deltaSeconds : 0;
+  const clamped = Math.min(safeMax, Math.max(safeMin, base + delta));
+  return Number(clamped.toFixed(3));
+}
+
+export interface SingleTimecodeValidationBounds {
+  minSeconds?: number;
+  maxSeconds?: number;
+}
+
+export type SingleTimecodeValidationResult =
+  | {
+      valid: true;
+      seconds: number;
+      formatted: string;
+    }
+  | {
+      valid: false;
+      reasonKey: 'range.errInvalidFormat' | 'range.errExceedsDuration';
+    };
+
+/**
+ * Parses and validates a single editable timecode string against optional bounds.
+ */
+export function validateSingleTimecode(
+  raw: string,
+  bounds?: SingleTimecodeValidationBounds
+): SingleTimecodeValidationResult {
+  const parsed = parseTimecode(raw);
+  if (parsed === null) {
+    return { valid: false, reasonKey: 'range.errInvalidFormat' };
+  }
+  const minS = bounds?.minSeconds ?? 0;
+  const maxS = bounds?.maxSeconds ?? MAX_TIMECODE_SECONDS;
+  if (parsed < minS || parsed > maxS) {
+    return { valid: false, reasonKey: 'range.errExceedsDuration' };
+  }
+  return {
+    valid: true,
+    seconds: parsed,
+    formatted: formatTimecodeInput(parsed),
+  };
+}
+
+/**
  * Validates `0 <= start < end <= videoDuration`, min `1 s`, and max `maxRangeSeconds` (default 300 s).
  */
 export function validateClipRange(input: RangeValidationInput): RangeValidationResult {

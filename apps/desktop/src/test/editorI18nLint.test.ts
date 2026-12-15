@@ -4,7 +4,6 @@ import { enTranslations, idTranslations, t } from '@klypwise/i18n';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-const COMPONENTS_DIR = path.resolve(__dirname, '../components');
 const APP_TSX_PATH = path.resolve(__dirname, '../App.tsx');
 
 /**
@@ -49,11 +48,22 @@ const USER_VISIBLE_ATTRS = new Set(['aria-label', 'placeholder', 'title', 'alt']
  * Collects all user-facing React UI components (excludes debug-only `DevPanel.tsx`).
  */
 function collectAllUiComponentFiles(): string[] {
-  const entries = fs.readdirSync(COMPONENTS_DIR);
-  const files = entries
-    .filter((name) => name.endsWith('.tsx') && name !== 'DevPanel.tsx')
-    .sort()
-    .map((name) => path.join(COMPONENTS_DIR, name));
+  const srcRoot = path.dirname(APP_TSX_PATH);
+  const dirs = [
+    path.join(srcRoot, 'components'),
+    path.join(srcRoot, 'ui'),
+    path.join(srcRoot, 'shell'),
+    path.join(srcRoot, 'commands'),
+  ];
+  const files: string[] = [];
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    for (const name of fs.readdirSync(dir).sort()) {
+      if (name.endsWith('.tsx') && name !== 'DevPanel.tsx' && name !== 'GalleryView.tsx') {
+        files.push(path.join(dir, name));
+      }
+    }
+  }
   files.push(APP_TSX_PATH);
   return files;
 }
