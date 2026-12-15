@@ -32,5 +32,26 @@ export default tseslint.config(
       ],
       '@typescript-eslint/no-explicit-any': 'error',
     },
+  },
+  {
+    files: [
+      'apps/desktop/src/ui/**/*.{ts,tsx}',
+      'apps/desktop/src/shell/**/*.{ts,tsx}',
+      'apps/desktop/src/commands/**/*.{ts,tsx}',
+    ],
+    ignores: ['apps/desktop/src/ui/tokens.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'Literal[value=/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/]',
+          message: 'Use semantic kw-* Tailwind classes or CSS custom properties instead of raw hex colors.',
+        },
+        {
+          selector: 'TemplateElement[value.raw=/#(?:[0-9a-fA-F]{3,8})\\b/]',
+          message: 'Use semantic kw-* Tailwind classes or CSS custom properties instead of raw hex colors.',
+        },
+      ],
+    },
   }
 );

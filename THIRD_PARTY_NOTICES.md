@@ -122,6 +122,18 @@ Bundled under `apps/desktop/src-tauri/resources/fonts/` alongside `SHA256SUMS.tx
 - **Copyright:** Copyright 2020 The Anton Project Authors ([https://github.com/googlefonts/AntonFont](https://github.com/googlefonts/AntonFont)).
 - **License:** SIL Open Font License 1.1 (`Anton-OFL.txt`). Reserved Font Name: `Anton`.
 
+#### 3.5.5 Bundled UI Webfonts (`apps/desktop/src/assets/fonts/`)
+Bundled locally as WOFF2 alongside `SHA256SUMS.txt` and per-family OFL-1.1 license files (`Inter-OFL.txt`, `JetBrainsMono-OFL.txt`) for zero-network offline rendering:
+- **Inter (v4.1, weights 400/500/600):**
+  - `Inter-Regular.woff2` (`SHA-256: e06f6b1bc553aaea4e4668023ed0ab0a147129c3107f511bc7d03d361b0ae085`)
+  - `Inter-Medium.woff2` (`SHA-256: 0ff3e94614e1493eb556314fd247ae6c4a85a7783b4cc86be539940cf83f2a48`)
+  - `Inter-SemiBold.woff2` (`SHA-256: 5cb7103e4e605989afebc03d989c79201e54b21b5183db33981f70db9178a301`)
+  - Copyright 2016 The Inter Project Authors ([https://github.com/rsms/inter](https://github.com/rsms/inter)) · License: SIL Open Font License 1.1 (`Inter-OFL.txt`).
+- **JetBrains Mono (v2.304, weights 400/500):**
+  - `JetBrainsMono-Regular.woff2` (`SHA-256: a9cb1cd82332b23a47e3a1239d25d13c86d16c4220695e34b243effa999f45f2`)
+  - `JetBrainsMono-Medium.woff2` (`SHA-256: 086c48dfbea9ddaff1320f7e09399b8e2924e88ce67453721255db3bdbb5a353`)
+  - Copyright 2020 The JetBrains Mono Project Authors ([https://github.com/JetBrains/JetBrainsMono](https://github.com/JetBrains/JetBrainsMono)) · License: SIL Open Font License 1.1 (`JetBrainsMono-OFL.txt`).
+
 - **Font Licensing Restrictions & Emoji Policy:** Font software is never sold by itself; reserved font names are preserved per OFL-1.1. Bundled pure-typography TTF files omit color emoji bitmap tables; MVP captions strip emoji before ASS rendering.
 
 ### 3.6 Rust & Node.js Ecosystem Libraries
