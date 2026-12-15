@@ -284,6 +284,7 @@ export function HomeView({
           <div className="flex flex-col sm:flex-row gap-2">
             <input
               id="youtube-url-input"
+              data-testid="home-url-input"
               type="text"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}

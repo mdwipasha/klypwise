@@ -682,9 +682,10 @@
     "breadcrumbEditor": "Editor"
   },
   "palette": {
-    "title": "Command Palette",
+    "title": "Palet Perintah",
     "searchPlaceholder": "Ketik perintah atau cari menu…",
     "noResults": "Tidak ada perintah yang cocok.",
+    "hintNavigate": "Navigasi: ↑↓ · Jalankan: Enter · Tutup: Esc",
     "groupNavigation": "Navigasi",
     "groupActions": "Aksi",
     "groupEditor": "Editor",
@@ -696,9 +697,21 @@
     "actionGoComponents": "Buka Pembaruan komponen",
     "actionGoDiagnostics": "Buka Diagnostik",
     "actionGoAbout": "Buka Tentang",
+    "actionGoGallery": "Buka Galeri UI (DEV)",
     "actionCopyDiagnostics": "Salin laporan diagnostik",
     "actionToggleSidebar": "Ciutkan / perluas sidebar",
     "diagnosticsCopied": "Laporan diagnostik disalin ke clipboard.",
-    "diagnosticsCopyFailed": "Gagal menyalin laporan diagnostik."
+    "diagnosticsCopyFailed": "Gagal menyalin laporan diagnostik.",
+    "shortcutUndo": "Urungkan perubahan editor",
+    "shortcutRedo": "Ulangi perubahan editor",
+    "shortcutPlayPause": "Putar / Jeda video",
+    "shortcutStepBack": "Mundur 1 frame",
+    "shortcutStepForward": "Maju 1 frame",
+    "shortcutSeekBack1s": "Mundur 1 detik",
+    "shortcutSeekForward1s": "Maju 1 detik",
+    "shortcutSetIn": "Tetapkan titik In di playhead",
+    "shortcutSetOut": "Tetapkan titik Out di playhead",
+    "shortcutJumpIn": "Lompat ke titik In",
+    "shortcutJumpOut": "Lompat ke titik Out"
   }
 }

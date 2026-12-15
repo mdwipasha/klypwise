@@ -685,6 +685,7 @@
     "title": "Command Palette",
     "searchPlaceholder": "Type a command or search screens…",
     "noResults": "No matching commands.",
+    "hintNavigate": "Navigate: ↑↓ · Run: Enter · Close: Esc",
     "groupNavigation": "Navigation",
     "groupActions": "Actions",
     "groupEditor": "Editor",
@@ -696,9 +697,21 @@
     "actionGoComponents": "Open Component Updates",
     "actionGoDiagnostics": "Open Diagnostics",
     "actionGoAbout": "Open About",
+    "actionGoGallery": "Open UI Gallery (DEV)",
     "actionCopyDiagnostics": "Copy diagnostics report",
     "actionToggleSidebar": "Toggle sidebar",
     "diagnosticsCopied": "Diagnostics report copied to clipboard.",
-    "diagnosticsCopyFailed": "Failed to copy diagnostics report."
+    "diagnosticsCopyFailed": "Failed to copy diagnostics report.",
+    "shortcutUndo": "Undo editor change",
+    "shortcutRedo": "Redo editor change",
+    "shortcutPlayPause": "Play / Pause video",
+    "shortcutStepBack": "Step back 1 frame",
+    "shortcutStepForward": "Step forward 1 frame",
+    "shortcutSeekBack1s": "Jump back 1 second",
+    "shortcutSeekForward1s": "Jump forward 1 second",
+    "shortcutSetIn": "Set In at playhead",
+    "shortcutSetOut": "Set Out at playhead",
+    "shortcutJumpIn": "Jump to In",
+    "shortcutJumpOut": "Jump to Out"
   }
 }

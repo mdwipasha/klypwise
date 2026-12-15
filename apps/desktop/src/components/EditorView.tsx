@@ -18,6 +18,7 @@ import {
   useState,
   WheelEvent as ReactWheelEvent,
 } from 'react';
+import { RegisteredCommand, useRegisterCommands } from '../commands';
 import {
   cropRectToCssTransform,
   evaluateCropSourceQuality,
@@ -857,81 +858,169 @@ export function EditorView({
     vid.playbackRate = playbackRate;
   }, [muted, playbackRate, media]);
 
-  // Keyboard shortcuts
-  useEffect(() => {
-    const onKeyDown = (ev: KeyboardEvent) => {
-      const target = ev.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      const mod = ev.ctrlKey || ev.metaKey;
-      const lower = ev.key.toLowerCase();
-
-      if (mod && lower === 'z') {
-        ev.preventDefault();
-        if (ev.shiftKey) handleRedo();
-        else handleUndo();
-        return;
-      }
-      if (mod && lower === 'y') {
-        ev.preventDefault();
-        handleRedo();
-        return;
-      }
-
-      if (!editorStateRef.current) return;
-
-      if (ev.code === 'Space') {
-        ev.preventDefault();
-        void togglePlayPause();
-      } else if (ev.key === 'ArrowLeft') {
-        ev.preventDefault();
-        if (ev.shiftKey) {
-          const st = editorStateRef.current;
-          seekToMs(snapMsToFrame(playheadMs - 1000, st.bounds.fps, st.bounds.sourceDurationMs));
-        } else {
+  // Keyboard shortcuts registered via the central command registry
+  const editorCommands = useMemo<RegisteredCommand[]>(
+    () => [
+      {
+        id: 'editor.undo',
+        title: t('palette.shortcutUndo', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['undo', 'urungkan'],
+        shortcuts: [{ combo: 'Mod+Z', display: 'Ctrl+Z' }],
+        run: () => {
+          handleUndo();
+        },
+      },
+      {
+        id: 'editor.redo',
+        title: t('palette.shortcutRedo', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['redo', 'ulangi'],
+        shortcuts: [
+          { combo: 'Mod+Shift+Z', display: 'Ctrl+Shift+Z' },
+          { combo: 'Mod+Y', display: 'Ctrl+Y' },
+        ],
+        run: () => {
+          handleRedo();
+        },
+      },
+      {
+        id: 'editor.playPause',
+        title: t('palette.shortcutPlayPause', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['play', 'pause', 'putar', 'jeda', 'space'],
+        shortcuts: [{ combo: 'Space', display: 'Space' }],
+        run: () => {
+          if (!editorStateRef.current) return;
+          void togglePlayPause();
+        },
+      },
+      {
+        id: 'editor.stepBack',
+        title: t('palette.shortcutStepBack', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['frame', 'mundur'],
+        shortcuts: [{ combo: 'ArrowLeft' }],
+        run: () => {
+          if (!editorStateRef.current) return;
           stepFrames(-1);
-        }
-      } else if (ev.key === 'ArrowRight') {
-        ev.preventDefault();
-        if (ev.shiftKey) {
-          const st = editorStateRef.current;
-          seekToMs(snapMsToFrame(playheadMs + 1000, st.bounds.fps, st.bounds.sourceDurationMs));
-        } else {
+        },
+      },
+      {
+        id: 'editor.stepForward',
+        title: t('palette.shortcutStepForward', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['frame', 'maju'],
+        shortcuts: [{ combo: 'ArrowRight' }],
+        run: () => {
+          if (!editorStateRef.current) return;
           stepFrames(1);
-        }
-      } else if (lower === 'i' && !mod) {
-        ev.preventDefault();
-        dispatchCommand({
-          type: 'setTrim',
-          inMs: playheadMs,
-          outMs: Math.max(playheadMs + 1, getTrimBounds(editorStateRef.current.composition).outMs),
-        });
-      } else if (lower === 'o' && !mod) {
-        ev.preventDefault();
-        dispatchCommand({
-          type: 'setTrim',
-          inMs: Math.min(getTrimBounds(editorStateRef.current.composition).inMs, playheadMs - 1),
-          outMs: playheadMs,
-        });
-      } else if (ev.key === 'Home') {
-        ev.preventDefault();
-        seekToMs(getTrimBounds(editorStateRef.current.composition).inMs);
-      } else if (ev.key === 'End') {
-        ev.preventDefault();
-        seekToMs(getTrimBounds(editorStateRef.current.composition).outMs);
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [dispatchCommand, handleRedo, handleUndo, playheadMs, seekToMs, stepFrames, togglePlayPause]);
+        },
+      },
+      {
+        id: 'editor.seekBack1s',
+        title: t('palette.shortcutSeekBack1s', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['seek', 'detik', 'mundur'],
+        shortcuts: [{ combo: 'Shift+ArrowLeft' }],
+        run: () => {
+          const st = editorStateRef.current;
+          if (!st) return;
+          seekToMs(snapMsToFrame(playheadMs - 1000, st.bounds.fps, st.bounds.sourceDurationMs));
+        },
+      },
+      {
+        id: 'editor.seekForward1s',
+        title: t('palette.shortcutSeekForward1s', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['seek', 'detik', 'maju'],
+        shortcuts: [{ combo: 'Shift+ArrowRight' }],
+        run: () => {
+          const st = editorStateRef.current;
+          if (!st) return;
+          seekToMs(snapMsToFrame(playheadMs + 1000, st.bounds.fps, st.bounds.sourceDurationMs));
+        },
+      },
+      {
+        id: 'editor.setIn',
+        title: t('palette.shortcutSetIn', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['trim', 'in', 'awal'],
+        shortcuts: [{ combo: 'I', display: 'I' }],
+        run: () => {
+          const st = editorStateRef.current;
+          if (!st) return;
+          dispatchCommand({
+            type: 'setTrim',
+            inMs: playheadMs,
+            outMs: Math.max(playheadMs + 1, getTrimBounds(st.composition).outMs),
+          });
+        },
+      },
+      {
+        id: 'editor.setOut',
+        title: t('palette.shortcutSetOut', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['trim', 'out', 'akhir'],
+        shortcuts: [{ combo: 'O', display: 'O' }],
+        run: () => {
+          const st = editorStateRef.current;
+          if (!st) return;
+          dispatchCommand({
+            type: 'setTrim',
+            inMs: Math.min(getTrimBounds(st.composition).inMs, playheadMs - 1),
+            outMs: playheadMs,
+          });
+        },
+      },
+      {
+        id: 'editor.jumpIn',
+        title: t('palette.shortcutJumpIn', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['home', 'in'],
+        shortcuts: [{ combo: 'Home' }],
+        run: () => {
+          const st = editorStateRef.current;
+          if (!st) return;
+          seekToMs(getTrimBounds(st.composition).inMs);
+        },
+      },
+      {
+        id: 'editor.jumpOut',
+        title: t('palette.shortcutJumpOut', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['end', 'out'],
+        shortcuts: [{ combo: 'End' }],
+        run: () => {
+          const st = editorStateRef.current;
+          if (!st) return;
+          seekToMs(getTrimBounds(st.composition).outMs);
+        },
+      },
+    ],
+    [
+      dispatchCommand,
+      handleRedo,
+      handleUndo,
+      locale,
+      playheadMs,
+      seekToMs,
+      stepFrames,
+      togglePlayPause,
+    ]
+  );
+  useRegisterCommands('editor-view', editorCommands, { scopeWhenStandalone: 'editor' });
 
   // Interactive crop drag on 9:16 preview or overview box
   const cropCss = useMemo(() => {
