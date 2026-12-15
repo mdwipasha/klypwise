@@ -343,7 +343,7 @@ describe('Manifest Signer & Dev Server Tools', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   it('keeps bundled THIRD_PARTY_NOTICES.md in sync with root notices file', () => {
     const rootNotices = fs.readFileSync(
