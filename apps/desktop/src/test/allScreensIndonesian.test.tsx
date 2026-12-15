@@ -507,7 +507,7 @@ describe('All top-level screens render Indonesian by default with zero English l
 
   it('renders App root shell and Home, Components, Diagnostics, Settings in Indonesian', async () => {
     const { container, unmount } = render(<App />);
-    await waitFor(() => expect(screen.getAllByText('Beranda').length).toBeGreaterThanOrEqual(1));
+    await waitFor(() => expect(screen.getAllByText('Proyek').length).toBeGreaterThanOrEqual(1));
     assertNoEnglishUiText(container, 'App default Home');
     unmount();
 

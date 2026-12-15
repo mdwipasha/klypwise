@@ -7,10 +7,15 @@
   },
   "nav": {
     "mainAria": "Navigasi utama",
-    "home": "Beranda",
-    "components": "Komponen",
+    "home": "Proyek",
+    "projects": "Proyek",
+    "clips": "Hasil klip",
+    "templates": "Template",
+    "components": "Pembaruan komponen",
     "diagnostics": "Diagnostik",
     "settings": "Pengaturan",
+    "settingsGeneral": "Umum",
+    "settingsSectionsAria": "Bagian pengaturan",
     "about": "Tentang"
   },
   "stage": {
@@ -658,5 +663,42 @@
   },
   "ui": {
     "close": "Tutup"
+  },
+  "shell": {
+    "commandTrigger": "Cari atau jalankan…",
+    "commandShortcut": "Ctrl K",
+    "collapseSidebar": "Ciutkan sidebar",
+    "expandSidebar": "Perluas sidebar",
+    "healthReady": "Komponen siap",
+    "healthIssue": "Periksa komponen",
+    "healthLoading": "Memeriksa komponen…",
+    "clipsEmptyTitle": "Belum ada hasil klip",
+    "clipsEmptyBody": "Klip yang sudah kamu ekspor akan muncul di sini.",
+    "clipsEmptyCta": "Buka Proyek",
+    "templatesEmptyTitle": "Template kampanye belum tersedia",
+    "templatesEmptyBody": "Template aturan dan branding kampanye akan hadir pada pembaruan berikutnya.",
+    "templatesEmptyCta": "Buka Proyek",
+    "breadcrumbRange": "Pilih rentang",
+    "breadcrumbEditor": "Editor"
+  },
+  "palette": {
+    "title": "Command Palette",
+    "searchPlaceholder": "Ketik perintah atau cari menu…",
+    "noResults": "Tidak ada perintah yang cocok.",
+    "groupNavigation": "Navigasi",
+    "groupActions": "Aksi",
+    "groupEditor": "Editor",
+    "actionNewProject": "Proyek baru",
+    "actionGoProjects": "Buka Proyek",
+    "actionGoClips": "Buka Hasil klip",
+    "actionGoTemplates": "Buka Template",
+    "actionGoSettings": "Buka Pengaturan",
+    "actionGoComponents": "Buka Pembaruan komponen",
+    "actionGoDiagnostics": "Buka Diagnostik",
+    "actionGoAbout": "Buka Tentang",
+    "actionCopyDiagnostics": "Salin laporan diagnostik",
+    "actionToggleSidebar": "Ciutkan / perluas sidebar",
+    "diagnosticsCopied": "Laporan diagnostik disalin ke clipboard.",
+    "diagnosticsCopyFailed": "Gagal menyalin laporan diagnostik."
   }
 }

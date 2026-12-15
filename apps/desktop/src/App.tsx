@@ -1,16 +1,10 @@
 import { SupportedLocale, t } from '@klypwise/i18n';
-import { Logo } from './components/Logo';
 import { useCallback, useEffect, useState } from 'react';
-import { AboutView } from './components/AboutView';
-import { ComponentsView } from './components/ComponentsView';
 import { DevPanel } from './components/DevPanel';
-import { DiagnosticsView } from './components/DiagnosticsView';
 import { EditorView } from './components/EditorView';
-import { ErrorBanner } from './components/ErrorBanner';
 import { FirstRunNoticeModal } from './components/FirstRunNoticeModal';
 import { HomeView, NavTab } from './components/HomeView';
 import { RangePickerView } from './components/RangePickerView';
-import { SettingsView } from './components/SettingsView';
 import {
   installGlobalWebViewErrorHandlers,
   WebViewErrorBoundary,
@@ -29,8 +23,19 @@ import {
   SettingsOverview,
   WorkspaceStatus,
 } from './ipc/bindings';
-import { formatEtaDisplay } from './utils/etaFormat';
-import { copyTextToClipboard, formatComponentVersion } from './utils/format';
+import { AppShell } from './shell/AppShell';
+import { PlaceholderEmptyView } from './shell/PlaceholderEmptyView';
+import {
+  mapLegacyTabToShell,
+  readSidebarCollapsed,
+  SettingsSection,
+  ShellRoute,
+  writeSidebarCollapsed,
+} from './shell/routes';
+import { SettingsShellView } from './shell/SettingsShellView';
+import { ComponentHealthState } from './shell/Sidebar';
+import { Banner, Button, EmptyState, ThemeProvider, ToastProvider } from './ui';
+import { copyTextToClipboard } from './utils/format';
 
 const DEFAULT_PREVIEW_CONFIG: PreviewConfigResponse = {
   bridge_url: 'https://clipper-bridge.vercel.app',
@@ -44,7 +49,9 @@ const DEFAULT_PREVIEW_CONFIG: PreviewConfigResponse = {
 };
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [activeRoute, setActiveRoute] = useState<ShellRoute>('projects');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSidebarCollapsed);
   const [selectedProject, setSelectedProject] = useState<ProjectRecord | null>(null);
   const [projectViewMode, setProjectViewMode] = useState<'range' | 'editor'>('range');
   const [previewConfig, setPreviewConfig] = useState<PreviewConfigResponse>(DEFAULT_PREVIEW_CONFIG);
@@ -201,8 +208,19 @@ export function App() {
     [refreshJobs]
   );
 
+  const navigateLegacyTab = useCallback((tab: NavTab) => {
+    const mapped = mapLegacyTabToShell(tab);
+    setActiveRoute(mapped.route);
+    if (mapped.settingsSection) {
+      setSettingsSection(mapped.settingsSection);
+    }
+    if (tab === 'home') {
+      setSelectedProject(null);
+    }
+  }, []);
+
   const handleOpenJobProject = useCallback(async (projectId: string) => {
-    setActiveTab('home');
+    setActiveRoute('projects');
     const res = await commands.getProject(projectId).catch(() => null);
     if (res && res.status === 'ok' && res.data) {
       setSelectedProject(res.data);
@@ -258,13 +276,27 @@ export function App() {
     }
   }, []);
 
-  const navItems: { id: NavTab; label: string }[] = [
-    { id: 'home', label: t('nav.home', undefined, locale) },
-    { id: 'components', label: t('nav.components', undefined, locale) },
-    { id: 'diagnostics', label: t('nav.diagnostics', undefined, locale) },
-    { id: 'settings', label: t('nav.settings', undefined, locale) },
-    { id: 'about', label: t('nav.about', undefined, locale) },
-  ];
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      writeSidebarCollapsed(next);
+      return next;
+    });
+  }, []);
+
+  const healthState: ComponentHealthState = !overview
+    ? 'loading'
+    : (() => {
+        const required = overview.required_components;
+        const readyNames = new Set(
+          overview.diagnostics.components
+            .filter((c) => Boolean(c.current_version) && c.active_source !== 'missing')
+            .map((c) => c.component)
+        );
+        return required.length > 0 && required.every((name) => readyNames.has(name))
+          ? 'ready'
+          : 'warning';
+      })();
 
   const activeJob =
     jobs.find((j) => {
@@ -274,18 +306,6 @@ export function App() {
   const interruptedJob = !activeJob ? (jobs.find((j) => j.status === 'interrupted') ?? null) : null;
   const headerChipJob = activeJob ?? interruptedJob;
   const headerChipEvent = headerChipJob ? (jobEvents[headerChipJob.id] ?? null) : null;
-  const headerChipPct = Math.round(headerChipEvent?.overall.percent ?? 0);
-  const headerChipStage = headerChipEvent?.stage.id ?? headerChipJob?.stage ?? 'download';
-  const headerChipStageLabel = t(
-    `job.stage.${headerChipStage === 'prepare_preview' ? 'preparePreview' : headerChipStage}`,
-    undefined,
-    locale
-  );
-  const headerChipEta = formatEtaDisplay(
-    headerChipEvent?.eta,
-    locale,
-    headerChipEvent?.detail?.startup === 'true'
-  );
 
   const selectedProjectJob = selectedProject
     ? (jobs.find((j) => j.project_id === selectedProject.id) ?? null)
@@ -294,315 +314,276 @@ export function App() {
     ? (jobEvents[selectedProjectJob.id] ?? null)
     : null;
 
+  const headerBreadcrumbs =
+    activeRoute === 'projects' && selectedProject
+      ? [
+          t('nav.projects', undefined, locale),
+          selectedProject.title || selectedProject.source_video_id,
+          t(
+            projectViewMode === 'editor' ? 'shell.breadcrumbEditor' : 'shell.breadcrumbRange',
+            undefined,
+            locale
+          ),
+        ]
+      : undefined;
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-      <header className="border-b border-slate-800 bg-slate-900/90 px-6 py-3">
-        <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <Logo variant="mark" size={22} locale={locale} />
-            <div>
-              <h1 className="text-base font-bold tracking-tight text-white leading-none">
-                {t('app.name', undefined, locale)}
-              </h1>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                {appInfo ? formatComponentVersion(appInfo.version) : '…'} ·{' '}
-                {appInfo?.platform ?? 'windows'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            {headerChipJob && (
-              <button
-                type="button"
-                data-testid="global-job-activity-chip"
-                onClick={() => void handleOpenJobProject(headerChipJob.project_id)}
-                className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium border transition ${
-                  headerChipJob.status === 'interrupted'
-                    ? 'bg-amber-950/70 border-amber-700 text-amber-200 hover:bg-amber-900/70'
-                    : 'bg-indigo-950/80 border-indigo-700 text-indigo-100 hover:bg-indigo-900/80'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={
-                    headerChipJob.status === 'interrupted'
-                      ? 'text-amber-300'
-                      : 'text-indigo-300 animate-pulse'
-                  }
-                >
-                  ●
-                </span>
-                <span>
-                  {headerChipJob.status === 'interrupted'
-                    ? t('job.activityChipInterrupted', undefined, locale)
-                    : t(
-                        'job.activityChipRunning',
-                        {
-                          stage: headerChipStageLabel,
-                          percent: headerChipPct,
-                          eta: headerChipEta,
-                        },
-                        locale
-                      )}
-                </span>
-              </button>
-            )}
-
-            <nav
-              aria-label={t('nav.mainAria', undefined, locale)}
-              className="flex flex-wrap gap-1.5"
+    <ThemeProvider>
+      <ToastProvider locale={locale}>
+        <AppShell
+          locale={locale}
+          appInfo={appInfo}
+          activeRoute={activeRoute}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={toggleSidebar}
+          onSelectRoute={(route) => {
+            setActiveRoute(route);
+            if (route === 'projects') {
+              setSelectedProject(null);
+            }
+          }}
+          onOpenCommandPalette={() => {
+            setActiveRoute('projects');
+          }}
+          onOpenComponentHealth={() => {
+            setActiveRoute('settings');
+            setSettingsSection('components');
+          }}
+          healthState={healthState}
+          headerBreadcrumbs={headerBreadcrumbs}
+          headerChipJob={headerChipJob}
+          headerChipEvent={headerChipEvent}
+          onClickActivityChip={(projectId) => void handleOpenJobProject(projectId)}
+        >
+          {/* Top Crash Recovery Banner */}
+          {crashStatus?.unclean_shutdown_detected && !crashStatus.banner_dismissed && (
+            <div
+              data-testid="crash-recovery-banner"
+              role="alert"
+              className="bg-kw-warning-weak border border-kw-warning/45 rounded-kw-lg p-3.5 text-[13px] flex flex-wrap items-center justify-between gap-2 text-kw-text"
             >
-              {navItems.map((item) => {
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveTab(item.id);
-                      if (item.id === 'home') {
-                        setSelectedProject(null);
-                      }
-                    }}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition ${
-                      active
-                        ? 'bg-indigo-600 text-white shadow-sm'
-                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </nav>
-          </div>
-        </div>
-      </header>
-
-      <main className="flex-1 w-full max-w-5xl mx-auto p-6 space-y-4">
-        {/* Top Crash Recovery Banner */}
-        {crashStatus?.unclean_shutdown_detected && !crashStatus.banner_dismissed && (
-          <div
-            data-testid="crash-recovery-banner"
-            role="alert"
-            className="bg-amber-950/70 border border-amber-700/80 rounded-lg p-3.5 text-xs flex flex-wrap items-center justify-between gap-2 text-amber-100"
-          >
-            <span className="font-medium">{t('crash.bannerText', undefined, locale)}</span>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handleQuickCopyCrashReport()}
-                className="bg-amber-600 hover:bg-amber-500 text-slate-950 font-semibold px-3 py-1 rounded transition"
-              >
-                {t('crash.copyReport', undefined, locale)}
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('diagnostics')}
-                className="underline text-amber-200 px-2 py-1"
-              >
-                {t('crash.openDiagnostics', undefined, locale)}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleDismissCrash()}
-                className="border border-amber-700/70 text-amber-200 px-2.5 py-1 rounded transition"
-              >
-                {t('crash.dismiss', undefined, locale)}
-              </button>
+              <span className="font-medium">{t('crash.bannerText', undefined, locale)}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="primary"
+                  size="28"
+                  onClick={() => void handleQuickCopyCrashReport()}
+                >
+                  {t('crash.copyReport', undefined, locale)}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="28"
+                  onClick={() => {
+                    setActiveRoute('settings');
+                    setSettingsSection('diagnostics');
+                  }}
+                >
+                  {t('crash.openDiagnostics', undefined, locale)}
+                </Button>
+                <Button variant="secondary" size="28" onClick={() => void handleDismissCrash()}>
+                  {t('crash.dismiss', undefined, locale)}
+                </Button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Actionable screen when bootstrap.json points to an absent/unreachable drive */}
-        {wsStatus && !wsStatus.is_initialized && wsStatus.configured_root_unreachable && (
-          <div
-            data-testid="unreachable-dataroot-screen"
-            role="alert"
-            className="bg-amber-950/70 border border-amber-700/80 rounded-xl p-5 space-y-3 text-xs text-amber-100"
-          >
-            <h2 className="text-base font-semibold text-amber-300">
-              {t('dataroot.unreachableTitle', undefined, locale)}
-            </h2>
-            <p className="text-amber-100/90 leading-relaxed">
-              {t(
-                'dataroot.unreachableBody',
-                { path: wsStatus.unreachable_root_redacted ?? '(unknown)' },
-                locale
-              )}
-            </p>
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => void handleUseDefaultDataRoot()}
-                className="bg-amber-600 hover:bg-amber-500 text-slate-950 font-semibold px-3.5 py-2 rounded-lg transition"
-              >
-                {t('dataroot.useDefault', undefined, locale)}
-              </button>
-              <button
-                type="button"
-                onClick={() => void loadInitialState()}
-                className="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 font-medium px-3.5 py-2 rounded-lg transition"
-              >
-                {t('components.retry', undefined, locale)}
-              </button>
+          {/* Actionable screen when bootstrap.json points to an absent/unreachable drive */}
+          {wsStatus && !wsStatus.is_initialized && wsStatus.configured_root_unreachable && (
+            <div
+              data-testid="unreachable-dataroot-screen"
+              role="alert"
+              className="bg-kw-warning-weak border border-kw-warning/45 rounded-kw-lg p-5 space-y-3 text-[13px] text-kw-text"
+            >
+              <h2 className="text-[16px] font-semibold text-kw-warning">
+                {t('dataroot.unreachableTitle', undefined, locale)}
+              </h2>
+              <p className="text-kw-text leading-5">
+                {t(
+                  'dataroot.unreachableBody',
+                  { path: wsStatus.unreachable_root_redacted ?? '(unknown)' },
+                  locale
+                )}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button variant="primary" size="32" onClick={() => void handleUseDefaultDataRoot()}>
+                  {t('dataroot.useDefault', undefined, locale)}
+                </Button>
+                <Button variant="secondary" size="32" onClick={() => void loadInitialState()}>
+                  {t('components.retry', undefined, locale)}
+                </Button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Shared ErrorBanner for Workspace Init or IPC failure */}
-        {wsStatus && !wsStatus.is_initialized && !wsStatus.configured_root_unreachable && (
-          <ErrorBanner
-            testId="workspace-error-banner"
-            locale={locale}
-            error={{
-              code: wsStatus.error_code ?? 'E_APP_INIT_FAILED',
-              message: wsStatus.error_message ?? t('err.E_APP_INIT_FAILED.body', undefined, locale),
-              redactedDetail: wsStatus.error_message ?? undefined,
-              actions: [
-                {
-                  label: t('components.retry', undefined, locale),
-                  variant: 'primary',
-                  onClick: () => void loadInitialState(),
-                },
-              ],
-            }}
-            onOpenDiagnostics={() => setActiveTab('diagnostics')}
-          />
-        )}
-
-        {ipcError && (
-          <ErrorBanner
-            locale={locale}
-            error={{
-              code: 'E_UNKNOWN',
-              message: ipcError,
-              redactedDetail: ipcError,
-              actions: [
-                {
-                  label: t('components.retry', undefined, locale),
-                  onClick: () => {
-                    setIpcError(null);
-                    void loadInitialState();
+          {/* Shared Banner for Workspace Init or IPC failure */}
+          {wsStatus && !wsStatus.is_initialized && !wsStatus.configured_root_unreachable && (
+            <Banner
+              testId="workspace-error-banner"
+              locale={locale}
+              error={{
+                code: wsStatus.error_code ?? 'E_APP_INIT_FAILED',
+                message:
+                  wsStatus.error_message ?? t('err.E_APP_INIT_FAILED.body', undefined, locale),
+                redactedDetail: wsStatus.error_message ?? undefined,
+                actions: [
+                  {
+                    label: t('components.retry', undefined, locale),
+                    variant: 'primary',
+                    onClick: () => void loadInitialState(),
                   },
-                },
-              ],
-            }}
-            onOpenDiagnostics={() => setActiveTab('diagnostics')}
-          />
-        )}
+                ],
+              }}
+              onOpenDiagnostics={() => navigateLegacyTab('diagnostics')}
+            />
+          )}
 
-        <WebViewErrorBoundary locale={locale} onOpenDiagnostics={() => setActiveTab('diagnostics')}>
-          {activeTab === 'home' && !selectedProject && (
-            <HomeView
+          {ipcError && (
+            <Banner
               locale={locale}
-              overview={overview}
-              settings={settings}
-              jobs={jobs}
-              onNavigate={setActiveTab}
-              onOpenProject={(proj) => {
-                setJobActionError(null);
-                setSelectedProject(proj);
-                setProjectViewMode(
-                  proj.status === 'downloaded' || proj.status === 'edited' ? 'editor' : 'range'
-                );
+              error={{
+                code: 'E_UNKNOWN',
+                message: ipcError,
+                redactedDetail: ipcError,
+                actions: [
+                  {
+                    label: t('components.retry', undefined, locale),
+                    onClick: () => {
+                      setIpcError(null);
+                      void loadInitialState();
+                    },
+                  },
+                ],
               }}
-              onRetryJob={async (jobId) => {
-                await handleRetryJob(jobId);
-              }}
+              onOpenDiagnostics={() => navigateLegacyTab('diagnostics')}
             />
           )}
-          {activeTab === 'home' && selectedProject && projectViewMode === 'range' && (
-            <RangePickerView
-              locale={locale}
-              project={selectedProject}
-              previewConfig={previewConfig}
-              projectJob={selectedProjectJob}
-              projectJobEvent={selectedProjectJobEvent}
-              busyJobError={jobActionError}
-              onBackHome={() => {
-                setJobActionError(null);
-                setSelectedProject(null);
-                setProjectViewMode('range');
-              }}
-              onOpenDiagnostics={() => setActiveTab('diagnostics')}
-              onOpenComponents={() => setActiveTab('components')}
-              onProjectUpdated={(updated) => setSelectedProject(updated)}
-              onStartGenerate={handleStartGenerate}
-              onCancelJob={handleCancelJob}
-              onRetryJob={handleRetryJob}
-              onOpenEditor={() => setProjectViewMode('editor')}
-            />
-          )}
-          {activeTab === 'home' && selectedProject && projectViewMode === 'editor' && (
-            <EditorView
-              locale={locale}
-              project={selectedProject}
-              workspaceRoot={wsStatus?.root ?? null}
-              onBackHome={() => {
-                setJobActionError(null);
-                setSelectedProject(null);
-                setProjectViewMode('range');
-              }}
-              onChangeRange={(updated) => {
-                if (updated) setSelectedProject(updated);
-                setProjectViewMode('range');
-              }}
-              onOpenDiagnostics={() => setActiveTab('diagnostics')}
-              onProjectUpdated={(updated) => setSelectedProject(updated)}
-              onStartGenerate={handleStartGenerate}
-            />
-          )}
-          {activeTab === 'components' && (
-            <ComponentsView
-              locale={locale}
-              overview={overview}
-              onRefreshOverview={refreshOverview}
-              onOpenDiagnostics={() => setActiveTab('diagnostics')}
-            />
-          )}
-          {activeTab === 'diagnostics' && (
-            <DiagnosticsView
-              locale={locale}
-              crashStatus={crashStatus}
-              onDismissCrashBanner={handleDismissCrash}
-              onNavigateToDiagnostics={() => setActiveTab('diagnostics')}
-            />
-          )}
-          {activeTab === 'settings' && (
-            <SettingsView
-              locale={locale}
-              settings={settings}
-              onUpdated={setSettings}
-              onOpenDiagnostics={() => setActiveTab('diagnostics')}
-              onOpenFirstRunNotice={() => setShowNoticeFromSettings(true)}
-            />
-          )}
-          {activeTab === 'about' && <AboutView locale={locale} />}
-        </WebViewErrorBoundary>
 
-        {(showNoticeFromSettings || (settings !== null && !settings.first_run_notice_accepted)) && (
-          <FirstRunNoticeModal
+          <WebViewErrorBoundary
             locale={locale}
-            isFirstRunBlocking={settings !== null && !settings.first_run_notice_accepted}
-            isSaving={noticeSaving}
-            onAcknowledge={handleAcknowledgeFirstRunNotice}
-            onClose={() => setShowNoticeFromSettings(false)}
-          />
-        )}
+            onOpenDiagnostics={() => navigateLegacyTab('diagnostics')}
+          >
+            {activeRoute === 'projects' && !selectedProject && (
+              <HomeView
+                locale={locale}
+                overview={overview}
+                settings={settings}
+                jobs={jobs}
+                onNavigate={navigateLegacyTab}
+                onOpenProject={(proj) => {
+                  setJobActionError(null);
+                  setSelectedProject(proj);
+                  setProjectViewMode(
+                    proj.status === 'downloaded' || proj.status === 'edited' ? 'editor' : 'range'
+                  );
+                }}
+                onRetryJob={async (jobId) => {
+                  await handleRetryJob(jobId);
+                }}
+              />
+            )}
+            {activeRoute === 'projects' && selectedProject && projectViewMode === 'range' && (
+              <RangePickerView
+                locale={locale}
+                project={selectedProject}
+                previewConfig={previewConfig}
+                projectJob={selectedProjectJob}
+                projectJobEvent={selectedProjectJobEvent}
+                busyJobError={jobActionError}
+                onBackHome={() => {
+                  setJobActionError(null);
+                  setSelectedProject(null);
+                  setProjectViewMode('range');
+                }}
+                onOpenDiagnostics={() => navigateLegacyTab('diagnostics')}
+                onOpenComponents={() => navigateLegacyTab('components')}
+                onProjectUpdated={(updated) => setSelectedProject(updated)}
+                onStartGenerate={handleStartGenerate}
+                onCancelJob={handleCancelJob}
+                onRetryJob={handleRetryJob}
+                onOpenEditor={() => setProjectViewMode('editor')}
+              />
+            )}
+            {activeRoute === 'projects' && selectedProject && projectViewMode === 'editor' && (
+              <EditorView
+                locale={locale}
+                project={selectedProject}
+                workspaceRoot={wsStatus?.root ?? null}
+                onBackHome={() => {
+                  setJobActionError(null);
+                  setSelectedProject(null);
+                  setProjectViewMode('range');
+                }}
+                onChangeRange={(updated) => {
+                  if (updated) setSelectedProject(updated);
+                  setProjectViewMode('range');
+                }}
+                onOpenDiagnostics={() => navigateLegacyTab('diagnostics')}
+                onProjectUpdated={(updated) => setSelectedProject(updated)}
+                onStartGenerate={handleStartGenerate}
+              />
+            )}
+            {activeRoute === 'clips' && (
+              <PlaceholderEmptyView
+                kind="clips"
+                locale={locale}
+                onGoProjects={() => navigateLegacyTab('home')}
+              />
+            )}
+            {activeRoute === 'templates' && (
+              <PlaceholderEmptyView
+                kind="templates"
+                locale={locale}
+                onGoProjects={() => navigateLegacyTab('home')}
+              />
+            )}
+            {activeRoute === 'settings' && (
+              <SettingsShellView
+                locale={locale}
+                section={settingsSection}
+                onSelectSection={setSettingsSection}
+                settings={settings}
+                overview={overview}
+                crashStatus={crashStatus}
+                onSettingsUpdated={setSettings}
+                onRefreshOverview={refreshOverview}
+                onDismissCrashBanner={handleDismissCrash}
+                onOpenFirstRunNotice={() => setShowNoticeFromSettings(true)}
+              />
+            )}
+            {import.meta.env.DEV && activeRoute === 'gallery' && (
+              <EmptyState
+                title="Galeri Komponen UI (DEV)"
+                description="Semua primitif desain akan ditampilkan di sini."
+                actionLabel="Kembali"
+                onAction={() => setActiveRoute('projects')}
+              />
+            )}
+          </WebViewErrorBoundary>
 
-        {/* Debug Panel stays strictly debug-only behind import.meta.env.DEV */}
-        {import.meta.env.DEV && (
-          <details className="mt-6 bg-slate-900/60 border border-slate-800 rounded-xl p-4">
-            <summary className="cursor-pointer text-xs font-mono text-slate-400">
-              Developer Debug Panel (DEV only)
-            </summary>
-            <div className="mt-3">{import.meta.env.DEV && <DevPanel />}</div>
-          </details>
-        )}
-      </main>
-    </div>
+          {(showNoticeFromSettings ||
+            (settings !== null && !settings.first_run_notice_accepted)) && (
+            <FirstRunNoticeModal
+              locale={locale}
+              isFirstRunBlocking={settings !== null && !settings.first_run_notice_accepted}
+              isSaving={noticeSaving}
+              onAcknowledge={handleAcknowledgeFirstRunNotice}
+              onClose={() => setShowNoticeFromSettings(false)}
+            />
+          )}
+
+          {/* Debug Panel stays strictly debug-only behind import.meta.env.DEV */}
+          {import.meta.env.DEV && (
+            <details className="mt-6 bg-kw-surface border border-kw-border rounded-kw-lg p-4">
+              <summary className="cursor-pointer text-[12px] font-mono text-kw-text-muted">
+                Developer Debug Panel (DEV only)
+              </summary>
+              <div className="mt-3">{import.meta.env.DEV && <DevPanel />}</div>
+            </details>
+          )}
+        </AppShell>
+      </ToastProvider>
+    </ThemeProvider>
   );
 }
 export default App;

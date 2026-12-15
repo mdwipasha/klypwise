@@ -7,10 +7,15 @@
   },
   "nav": {
     "mainAria": "Main navigation",
-    "home": "Home",
-    "components": "Components",
+    "home": "Projects",
+    "projects": "Projects",
+    "clips": "Clips",
+    "templates": "Templates",
+    "components": "Component Updates",
     "diagnostics": "Diagnostics",
     "settings": "Settings",
+    "settingsGeneral": "General",
+    "settingsSectionsAria": "Settings sections",
     "about": "About"
   },
   "stage": {
@@ -658,5 +663,42 @@
   },
   "ui": {
     "close": "Close"
+  },
+  "shell": {
+    "commandTrigger": "Search or run…",
+    "commandShortcut": "Ctrl K",
+    "collapseSidebar": "Collapse sidebar",
+    "expandSidebar": "Expand sidebar",
+    "healthReady": "Components ready",
+    "healthIssue": "Check components",
+    "healthLoading": "Checking components…",
+    "clipsEmptyTitle": "No exported clips yet",
+    "clipsEmptyBody": "Clips you export will appear here.",
+    "clipsEmptyCta": "Go to Projects",
+    "templatesEmptyTitle": "Campaign templates coming soon",
+    "templatesEmptyBody": "Campaign rules and branding templates will arrive in the next update.",
+    "templatesEmptyCta": "Go to Projects",
+    "breadcrumbRange": "Pick range",
+    "breadcrumbEditor": "Editor"
+  },
+  "palette": {
+    "title": "Command Palette",
+    "searchPlaceholder": "Type a command or search screens…",
+    "noResults": "No matching commands.",
+    "groupNavigation": "Navigation",
+    "groupActions": "Actions",
+    "groupEditor": "Editor",
+    "actionNewProject": "New project",
+    "actionGoProjects": "Go to Projects",
+    "actionGoClips": "Go to Clips",
+    "actionGoTemplates": "Go to Templates",
+    "actionGoSettings": "Go to Settings",
+    "actionGoComponents": "Open Component Updates",
+    "actionGoDiagnostics": "Open Diagnostics",
+    "actionGoAbout": "Open About",
+    "actionCopyDiagnostics": "Copy diagnostics report",
+    "actionToggleSidebar": "Toggle sidebar",
+    "diagnosticsCopied": "Diagnostics report copied to clipboard.",
+    "diagnosticsCopyFailed": "Failed to copy diagnostics report."
   }
 }
