@@ -184,12 +184,17 @@ describe('Security Baseline Guard', () => {
     );
     expect(libContent).not.toMatch(/#\[cfg\(not\(debug_assertions\)\)\][\s\S]*?dev_/);
 
-    // Check App.tsx gates DevPanel with import.meta.env.DEV
+    // Check App.tsx gates DevPanel and GalleryView with import.meta.env.DEV
     const appTsxPath = path.resolve(__dirname, '../apps/desktop/src/App.tsx');
     expect(fs.existsSync(appTsxPath)).toBe(true);
     const appContent = fs.readFileSync(appTsxPath, 'utf8');
     expect(appContent).toContain('import.meta.env.DEV');
     expect(appContent).toMatch(/import\.meta\.env\.DEV\s*&&\s*<DevPanel\s*\/>/);
+    expect(appContent).toMatch(/import\.meta\.env\.DEV[\s\S]*GalleryView/);
+
+    const sidebarTsxPath = path.resolve(__dirname, '../apps/desktop/src/shell/Sidebar.tsx');
+    const sidebarContent = fs.readFileSync(sidebarTsxPath, 'utf8');
+    expect(sidebarContent).toMatch(/import\.meta\.env\.DEV[\s\S]*nav-gallery/);
 
     // Check ComponentsView gates Debug Manifest URL behind import.meta.env.DEV
     const componentsTsxPath = path.resolve(
@@ -228,6 +233,8 @@ describe('Security Baseline Guard', () => {
         expect(bundle).not.toContain('Force timecode-only');
         expect(bundle).not.toContain('dev_run_fake_sidecar');
         expect(bundle).not.toContain('[DEV] Debug Panel');
+        expect(bundle).not.toContain('__KLYPWISE_DEV_GALLERY__');
+        expect(bundle).not.toContain('component-gallery');
       }
     }
   });

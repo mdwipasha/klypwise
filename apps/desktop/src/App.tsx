@@ -1,5 +1,5 @@
 import { SupportedLocale, t } from '@klypwise/i18n';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CommandPalette,
   CommandRegistryProvider,
@@ -42,8 +42,12 @@ import {
 } from './shell/routes';
 import { SettingsShellView } from './shell/SettingsShellView';
 import { ComponentHealthState } from './shell/Sidebar';
-import { Banner, Button, EmptyState, ThemeProvider, ToastProvider, useToast } from './ui';
+import { Banner, Button, Skeleton, ThemeProvider, ToastProvider, useToast } from './ui';
 import { copyTextToClipboard } from './utils/format';
+
+const LazyGalleryView = import.meta.env.DEV
+  ? lazy(() => import('./components/GalleryView').then((m) => ({ default: m.GalleryView })))
+  : null;
 
 const DEFAULT_PREVIEW_CONFIG: PreviewConfigResponse = {
   bridge_url: 'https://clipper-bridge.vercel.app',
@@ -772,13 +776,13 @@ export function App() {
                   onOpenFirstRunNotice={() => setShowNoticeFromSettings(true)}
                 />
               )}
-              {import.meta.env.DEV && activeRoute === 'gallery' && (
-                <EmptyState
-                  title="Galeri Komponen UI (DEV)"
-                  description="Semua primitif desain akan ditampilkan di sini."
-                  actionLabel="Kembali"
-                  onAction={() => setActiveRoute('projects')}
-                />
+              {import.meta.env.DEV && activeRoute === 'gallery' && LazyGalleryView && (
+                <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+                  <LazyGalleryView
+                    locale={locale}
+                    onBackProjects={() => setActiveRoute('projects')}
+                  />
+                </Suspense>
               )}
             </WebViewErrorBoundary>
 
