@@ -186,7 +186,7 @@ export function CommandPalette({ open, onClose, commands, locale }: CommandPalet
                         'w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-kw-md text-left text-[13px] leading-5 transition-colors duration-kw-fast',
                         isActive
                           ? 'bg-kw-raised text-kw-text border-l-2 border-kw-accent pl-2'
-                          : 'text-kw-text-dim hover:bg-kw-raised/60 hover:text-kw-text',
+                          : 'text-kw-text-muted hover:bg-kw-raised/60 hover:text-kw-text',
                       ].join(' ')}
                     >
                       <span className="truncate">{cmd.title}</span>

@@ -93,8 +93,18 @@ Use "kamu". Sentence case. Short verbs ("Cek link", "Lanjut ke unduh", "Ekspor")
 ## 11. Accessibility
 WCAG 2.1 AA contrast, full keyboard operation, visible focus, ARIA roles/labels for custom controls (timeline, sliders, dialogs), `prefers-reduced-motion`, no information by color alone (status chips also carry text/icon), minimum hit target 28 px.
 
-## 12. Implementation notes
-- Tokens as CSS variables on `:root` (dark values), mapped into the Tailwind 3.4 theme; no raw hex in components (lint rule).
-- UI primitives in `apps/desktop/src/ui/`; screens compose primitives only.
-- Debug-only component gallery route showing every component in every state (guarded out of release builds).
-- Tests: token contrast test, keyboard/focus tests per primitive, Playwright screenshot tests against the gallery with mocked IPC (baselines per primitive, same OS in CI), i18n lint.
+## 12. Implementation notes (M2.0 implemented)
+
+- **Tokens (`apps/desktop/src/styles/tokens.css` & `src/ui/tokens.ts`):** CSS variables defined on `:root` / `[data-theme='dark']` and mapped into Tailwind 3.4 `theme.extend` (`kw-*` classes). Raw hex literals are forbidden inside `apps/desktop/src/{ui,shell,commands}/**/*.{ts,tsx}` via ESLint (`eslint.config.mjs`) and unit tests (`designFoundations.test.tsx`).
+  - Color variables: `--kw-bg`, `--kw-sidebar`, `--kw-surface`, `--kw-raised`, `--kw-border-subtle`, `--kw-border`, `--kw-text`, `--kw-text-muted`, `--kw-accent`, `--kw-accent-hover`, `--kw-accent-weak`, `--kw-on-accent`, `--kw-danger`, `--kw-danger-weak`, `--kw-warning`, `--kw-warning-weak`, `--kw-info`, `--kw-info-weak`, `--kw-backdrop`.
+  - Reserved light theme: `[data-theme='light']` (and `TOKENS_LIGHT_RESERVED`) is verified by WCAG contrast tests (`≥ 4.5:1`) and held in `ThemeProvider` unshipped for M2.0.
+  - Shape, layout, focus & motion variables: `--kw-radius-{sm,md,lg,full}`, `--kw-sidebar-width` (`216px`), `--kw-sidebar-collapsed-width` (`56px`), `--kw-header-height` (`52px`), `--kw-shadow-floating`, `--kw-focus-width` (`2px`), `--kw-focus-offset` (`2px`), `--kw-duration-fast` (`120ms`), `--kw-duration-panel` (`180ms`), `--kw-ease`, `--kw-font-sans`, `--kw-font-mono`, plus `@media (prefers-reduced-motion: reduce)` overrides.
+- **Documented deviations from initial notes:**
+  - `--kw-accent` uses brand `#A6E56D` (`design/brand/tokens.json`) rather than the Token mockup swatch's `#A6E86E` 3-hex-unit variance.
+  - Control sizes standardize `Button` (`28 / 32 / 40 / 44`), `IconButton` (`28 / 32`), and inputs/selects (`28 / 32 / 38`).
+- **Fonts & zero external network requests:** `Inter` (400/500/600) and `JetBrains Mono` (400/500) `.woff2` files + OFL license texts + `SHA256SUMS.txt` live in `apps/desktop/src/assets/fonts/` (`@font-face` with `font-display: swap` in `src/index.css`; tabular figures via `.kw-tnum`). Verified both on built `dist/` and at runtime in Playwright (zero external `http(s)` requests).
+- **Primitives, shell & command palette:**
+  - UI primitives live in `apps/desktop/src/ui/`; `Logo`, `ErrorBanner` (re-exporting `Banner`), and `OperationPanel` keep backwards-compatible wrappers in `src/components/`.
+  - `apps/desktop/src/shell/` provides `AppShell`, collapsible `Sidebar` (`216px` ↔ `56px` persisted in `localStorage`), activity header chip, `PlaceholderEmptyView` (`Hasil klip`, `Template`), and `SettingsShellView` (`Umum`, `Pembaruan komponen`, `Diagnostik`, `Tentang`).
+  - `apps/desktop/src/commands/` provides `CommandRegistry` (contextual scopes `modal > editor > global`, `allowInInput`, `detectShortcutConflicts`), `CommandPalette` (`Ctrl K`), and migrated `EditorView` shortcuts.
+- **Debug-only gallery & tests (`apps/desktop/src/components/GalleryView.tsx`):** lazy-loaded strictly behind `import.meta.env.DEV`; asserted absent from production `dist/` and release `klypwise-desktop.exe` in `tools/security-guard.test.ts` and CI. Automated checks include WCAG contrast (`designFoundations.test.tsx`), Testing Library keyboard/focus tests (`uiBatch1.test.tsx`, `uiBatch2.test.tsx`, `AppShell.test.tsx`, `commandPalette.test.tsx`), `editorI18nLint.test.ts`, and Playwright screenshot tests on `windows-latest` (`apps/desktop/tests/e2e/gallery.spec.ts`, baselines committed, `maxDiffPixelRatio: 0.02` documented for ClearType variance).

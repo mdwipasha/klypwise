@@ -130,7 +130,7 @@ export function GalleryView({ locale, onBackProjects }: GalleryViewProps) {
           <h1 className="text-[20px] leading-7 font-semibold tracking-[-0.015em] text-kw-text">
             Galeri Komponen UI (DEV)
           </h1>
-          <p className="text-[13px] leading-5 text-kw-text-dim mt-0.5">
+          <p className="text-[13px] leading-5 text-kw-text-muted mt-0.5">
             Referensi interaktif seluruh token &amp; primitif desain Klypwise M2.0 dalam semua
             variasi dan state.
           </p>
@@ -179,7 +179,7 @@ export function GalleryView({ locale, onBackProjects }: GalleryViewProps) {
                 className="rounded-kw-md border border-kw-border-subtle bg-kw-bg p-2 flex items-center gap-2"
               >
                 <span className={`w-5 h-5 rounded-kw-sm border shrink-0 ${sw.cls}`} />
-                <span className="font-mono text-[11px] text-kw-text-dim">--kw-{sw.label}</span>
+                <span className="font-mono text-[11px] text-kw-text-muted">--kw-{sw.label}</span>
               </div>
             ))}
           </div>
@@ -539,7 +539,7 @@ export function GalleryView({ locale, onBackProjects }: GalleryViewProps) {
                 </Button>
               )}
             >
-              <div className="p-2 text-[12px] text-kw-text-dim max-w-[200px]">
+              <div className="p-2 text-[12px] text-kw-text-muted max-w-[200px]">
                 Panel popover ringan tertutup otomatis saat menekan Esc.
               </div>
             </Popover>
@@ -600,7 +600,7 @@ export function GalleryView({ locale, onBackProjects }: GalleryViewProps) {
           </>
         }
       >
-        <p className="text-[13px] leading-5 text-kw-text-dim">
+        <p className="text-[13px] leading-5 text-kw-text-muted">
           Tekan <Kbd>Tab</Kbd> untuk berpindah antar elemen di dalam dialog, atau tekan{' '}
           <Kbd>Esc</Kbd> untuk menutup dan mengembalikan fokus ke tombol pemicu.
         </p>

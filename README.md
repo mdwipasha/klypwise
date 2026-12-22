@@ -8,7 +8,7 @@ Built for clippers who take part in clipping campaigns (Motionklip-style program
 
 ## Status
 
-**M1.9 Bundled Self-Contained Installer (`0.1.0-beta.1`) implemented on branch `m1.9`** (stacked on `beta0`, CI run `https://github.com/mdwipasha/klypwise/actions/runs/47082603501`; PR merge order & bases: `m1.7` → `main`, `m1.6` → `main`, `m1.8` → `main`, `beta0` → `main`, then retarget & merge `m1.9` → `main`): includes M1.0–M1.8 core local pipeline plus self-contained offline-first NSIS packaging via `tauri.bundled.conf.json` (`yt-dlp`, `qjs`, LGPL shared `ffmpeg`+`ffprobe`, `whisper-cli`, `ggml-small-q5_1.bin` bundled in `<install_dir>\resources\`, `licenses\` next to `.exe`, compile-time SHA-256 `bundled-components.json`, 3-tier resolver `custom` → `downloaded` → `bundled`, SQLite capability cache, offline Repair, optional `"Pembaruan komponen"` UI, explicit `1080×1920` export verification, one-time first-run notice, and **Tentang** page). Measured sizes: **`249.64 MiB`** installer / **`390.85 MiB`** installed footprint (default without `ggml-base.bin`), or **`372.36 MiB`** / **`531.94 MiB`** with `--include-base-model` (`+122.72 MiB` installer / `+141.09 MiB` footprint). **Next: friend feedback → M2.** When code and docs disagree, fix one of them **in the same PR**.
+**M2.0 Design System Implementation completed on branch `m2-0`** (stacked merge order into `main`: `m1.7` [`46805284592`] → `m1.6` [`46829733612`] → `m1.8` [`46862957733`] → `beta0` [`47082603501`] → `m1.9` [`47748321464`] → `rebrand` [`49457777034`] → `m2-0`): establishes `--kw-*` dark/reserved-light CSS tokens (`src/styles/tokens.css`), Tailwind 3.4 theme mapping with no-raw-hex enforcement, bundled OFL `Inter` + `JetBrains Mono` `.woff2` fonts (`SHA256SUMS.txt`, zero external network requests), exact-pinned `lucide-react@1.91.0`, full `apps/desktop/src/ui/` primitive library, collapsible `216px`/`56px` `Sidebar` + `AppShell`, central `CommandRegistry` with conflict detection & `Ctrl K` `CommandPalette` (with `EditorView` shortcuts migrated), DEV-only lazy `GalleryView`, WCAG contrast + Testing Library keyboard/focus tests, and Playwright screenshot baselines (`@playwright/test@1.66.0`). Builds on **M1.9 Bundled Self-Contained Installer (`0.1.0-beta.1`)** (`249.64 MiB` installer / `390.85 MiB` footprint without `ggml-base.bin`). **Next: M2.1 (Beranda & Pilih rentang screen redesign).** When code and docs disagree, fix one of them **in the same PR**.
 
 ## Getting started (Windows 10/11 x64)
 
@@ -35,10 +35,20 @@ cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml -p fake-sidecar
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
 
-# 5. Run typecheck and linting
+# 5. Run typecheck, linting, and Playwright UI Gallery screenshot tests (DEV mode with mocked IPC)
 pnpm run typecheck
 pnpm run lint
+pnpm --filter @klypwise/desktop test:e2e
 ```
+
+### UI Design System & Component Gallery (Development Only)
+- **Tokens & Primitives:** CSS variables live in [apps/desktop/src/styles/tokens.css](apps/desktop/src/styles/tokens.css), mapped to `kw-*` Tailwind utilities in `apps/desktop/tailwind.config.js`. Raw hex colors are blocked by ESLint in `src/{ui,shell,commands}`. All UI text uses `@klypwise/i18n` keys (`id` default, `en` fallback) enforced by `editorI18nLint.test.ts`.
+- **Fonts:** Bundled `Inter` (400/500/600) and `JetBrains Mono` (400/500) `.woff2` files live in `apps/desktop/src/assets/fonts/` (OFL 1.1; checksums in `SHA256SUMS.txt`). Built `dist/` is tested to make zero external `http(s)` requests.
+- **Component Gallery:** Run `pnpm tauri dev` (or `pnpm --filter @klypwise/desktop dev`) and click **Galeri UI (DEV)** in the sidebar (or press `Ctrl K` → `Buka Galeri UI (DEV)`). The route is lazy-loaded only when `import.meta.env.DEV` is true and excluded from production builds (`tools/security-guard.test.ts`).
+- **Visual Baselines (Playwright):** Run `pnpm --filter @klypwise/desktop test:e2e` (uses mocked `window.__TAURI_INTERNALS__`, `1280×800`, `reducedMotion: 'reduce'`, and documented `maxDiffPixelRatio: 0.02` on `windows-latest` to absorb DirectWrite anti-aliasing variance). Regenerate snapshots after intentional visual changes with `pnpm --filter @klypwise/desktop test:e2e -- --update-snapshots`.
+- **M2.0 Dependency Additions:**
+  - `lucide-react@1.91.0` (ISC license, exact-pinned dependency in `apps/desktop`): tree-shaken 1.5 px stroke icon set required by `docs/DESIGN.md §5`.
+  - `@playwright/test@1.66.0` (Apache-2.0, exact-pinned `devDependency` in `apps/desktop`): Chromium screenshot & offline-request verification against the DEV component gallery (`docs/DESIGN.md §12`).
 
 ### Debug Dev Panel (Development Only)
 When running in development mode (`pnpm tauri dev`), the app renders an internal collapsible debug panel showcasing:
