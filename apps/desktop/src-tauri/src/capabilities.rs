@@ -26,8 +26,12 @@ use crate::sidecars::{SidecarError, SidecarSpec, SidecarSupervisor};
 const GPL_FILTER_DENYLIST_RAW: &str =
     include_str!("../../../../docs/benchmarks/gpl-filters-denylist.txt");
 
-/// Timeout applied to every capability probe invocation inside `SidecarSupervisor`.
+/// Timeout applied to steady-state capability probe invocations inside `SidecarSupervisor`.
 pub const CAPABILITY_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Cold-start timeout applied to the first capability invocation per binary
+/// (absorbs Windows Defender scanning / PyInstaller extraction on cold runners).
+pub const CAPABILITY_COLD_START_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -169,6 +173,32 @@ fn map_sidecar_err(err: SidecarError, bin: &Path) -> CapabilityError {
     }
 }
 
+async fn run_probe_with_timeout(
+    supervisor: &SidecarSupervisor,
+    component: &str,
+    binary: &Path,
+    args: &[&str],
+    workspace_root: &Path,
+    timeout: Duration,
+) -> Result<(String, Duration), CapabilityError> {
+    let sidecar_env = crate::sidecars::SidecarEnv::for_component(component, workspace_root);
+    let spec = SidecarSpec::new(binary, args.iter().copied())
+        .with_component_env(&sidecar_env)
+        .map_err(|e| map_sidecar_err(e, binary))?
+        .timeout(timeout);
+    let started = std::time::Instant::now();
+    let res = supervisor
+        .run_to_completion(&spec, None)
+        .await
+        .map_err(|e| map_sidecar_err(e, binary))?;
+    Ok((
+        String::from_utf8_lossy(&res.stdout)
+            .trim_start_matches('\u{feff}')
+            .to_string(),
+        started.elapsed(),
+    ))
+}
+
 async fn run_probe(
     supervisor: &SidecarSupervisor,
     component: &str,
@@ -176,18 +206,16 @@ async fn run_probe(
     args: &[&str],
     workspace_root: &Path,
 ) -> Result<String, CapabilityError> {
-    let sidecar_env = crate::sidecars::SidecarEnv::for_component(component, workspace_root);
-    let spec = SidecarSpec::new(binary, args.iter().copied())
-        .with_component_env(&sidecar_env)
-        .map_err(|e| map_sidecar_err(e, binary))?
-        .timeout(CAPABILITY_PROBE_TIMEOUT);
-    let res = supervisor
-        .run_to_completion(&spec, None)
-        .await
-        .map_err(|e| map_sidecar_err(e, binary))?;
-    Ok(String::from_utf8_lossy(&res.stdout)
-        .trim_start_matches('\u{feff}')
-        .to_string())
+    run_probe_with_timeout(
+        supervisor,
+        component,
+        binary,
+        args,
+        workspace_root,
+        CAPABILITY_PROBE_TIMEOUT,
+    )
+    .await
+    .map(|(out, _)| out)
 }
 
 /// Parses filter names from `docs/benchmarks/gpl-filters-denylist.txt`.
@@ -615,30 +643,39 @@ pub async fn verify_ffmpeg_capabilities(
         ));
     }
 
-    let version_out = run_probe(
+    let (version_out, cold_elapsed) = run_probe_with_timeout(
         supervisor,
         "ffmpeg",
         ffmpeg_path,
         &["-version"],
         workspace_root,
+        CAPABILITY_COLD_START_TIMEOUT,
     )
     .await?;
-    let ffprobe_out = run_probe(
+    let (ffprobe_out, ffprobe_cold_elapsed) = run_probe_with_timeout(
         supervisor,
         "ffmpeg",
         ffprobe_path,
         &["-version"],
         workspace_root,
+        CAPABILITY_COLD_START_TIMEOUT,
     )
     .await?;
-    let buildconf_out = run_probe(
+    let (buildconf_out, warm_elapsed) = run_probe_with_timeout(
         supervisor,
         "ffmpeg",
         ffmpeg_path,
         &["-buildconf"],
         workspace_root,
+        CAPABILITY_PROBE_TIMEOUT,
     )
     .await?;
+    tracing::info!(
+        "FFmpeg capability probe timing: ffmpeg_cold_ms={} ffprobe_cold_ms={} ffmpeg_warm_ms={}",
+        cold_elapsed.as_millis(),
+        ffprobe_cold_elapsed.as_millis(),
+        warm_elapsed.as_millis()
+    );
     let encoders_out = run_probe(
         supervisor,
         "ffmpeg",
@@ -918,7 +955,19 @@ pub async fn verify_installed_component_capabilities(
             let mut args_owned = crate::sidecars::yt_dlp_standard_args(workspace_root);
             args_owned.push("--version".to_string());
             let args_refs: Vec<&str> = args_owned.iter().map(String::as_str).collect();
-            let out = run_probe(supervisor, "yt-dlp", &bin, &args_refs, workspace_root).await?;
+            let (out, cold_elapsed) = run_probe_with_timeout(
+                supervisor,
+                "yt-dlp",
+                &bin,
+                &args_refs,
+                workspace_root,
+                CAPABILITY_COLD_START_TIMEOUT,
+            )
+            .await?;
+            tracing::info!(
+                "yt-dlp capability probe timing: cold_ms={}",
+                cold_elapsed.as_millis()
+            );
             let report = verify_yt_dlp_output(&out, expected_version, mode);
             if report.status == CapabilityStatus::Fail {
                 return Err(CapabilityError::CapabilityCheckFailed {
@@ -933,14 +982,19 @@ pub async fn verify_installed_component_capabilities(
             if !bin.is_file() {
                 return Err(CapabilityError::BinaryMissing(bin.display().to_string()));
             }
-            let eval_out = run_probe(
+            let (eval_out, cold_elapsed) = run_probe_with_timeout(
                 supervisor,
                 "qjs",
                 &bin,
                 &["-e", "print('klypwise-qjs-ok', 1 + 2)"],
                 workspace_root,
+                CAPABILITY_COLD_START_TIMEOUT,
             )
             .await?;
+            tracing::info!(
+                "qjs capability probe timing: cold_ms={}",
+                cold_elapsed.as_millis()
+            );
             let ver_out = run_probe(supervisor, "qjs", &bin, &["--version"], workspace_root)
                 .await
                 .ok();
@@ -965,14 +1019,19 @@ pub async fn verify_installed_component_capabilities(
                     flat_bin.display().to_string(),
                 ));
             };
-            let out = run_probe(
+            let (out, cold_elapsed) = run_probe_with_timeout(
                 supervisor,
                 "whisper-cli",
                 &bin,
                 &["--version"],
                 workspace_root,
+                CAPABILITY_COLD_START_TIMEOUT,
             )
             .await?;
+            tracing::info!(
+                "whisper-cli capability probe timing: cold_ms={}",
+                cold_elapsed.as_millis()
+            );
             let report = verify_whisper_output(&out, expected_version, mode);
             if report.status == CapabilityStatus::Fail {
                 return Err(CapabilityError::CapabilityCheckFailed {

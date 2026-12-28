@@ -191,6 +191,7 @@ async fn test_real_all_components_capabilities_and_gpl_refusal_via_supervisor() 
         .filter(|c| !security::is_allowed_model(&c.component))
     {
         let payload = local_payload_from_real_url(&fixtures_dir, &entry.url);
+        let started_cold = std::time::Instant::now();
         let no_override: Option<DefaultCapCheckHook> = None;
         let outcome = install_verified_artifact_with_options(
             &ws,
@@ -210,6 +211,38 @@ async fn test_real_all_components_capabilities_and_gpl_refusal_via_supervisor() 
                 entry.component, entry.version, e
             )
         });
+        let cold_ms = started_cold.elapsed().as_millis();
+        // Run a second steady-state capability verification to report cold vs warm timing.
+        let started_warm = std::time::Instant::now();
+        let installed_dir = ws.join("bin").join(&entry.component).join(&entry.version);
+        assert!(
+            installed_dir.is_dir(),
+            "Expected installed dir at {}",
+            installed_dir.display()
+        );
+        let supervisor = klypwise_desktop_lib::sidecars::SidecarSupervisor::new();
+        let warm_report =
+            klypwise_desktop_lib::capabilities::verify_installed_component_capabilities(
+                &entry.component,
+                &installed_dir,
+                &entry.version,
+                klypwise_desktop_lib::capabilities::VerifyMode::Strict,
+                &supervisor,
+                &ws,
+            )
+            .await
+            .unwrap_or_else(|e| {
+                panic!(
+                    "Warm capability verify failed for {} v{}: {}",
+                    entry.component, entry.version, e
+                )
+            });
+        assert_eq!(warm_report.status, CapabilityStatus::Pass);
+        let warm_ms = started_warm.elapsed().as_millis();
+        eprintln!(
+            "[capability-timing] component={} version={} cold_install_and_verify_ms={} warm_verify_ms={}",
+            entry.component, entry.version, cold_ms, warm_ms
+        );
 
         let report = outcome
             .capability_report
