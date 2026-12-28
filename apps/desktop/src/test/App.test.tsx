@@ -4,6 +4,23 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { commands, SettingsOverview } from '../ipc/bindings';
 
+const closeHandlerRef: {
+  cb: ((ev: { preventDefault: () => void }) => void) | null;
+} = { cb: null };
+const destroyMock = vi.fn().mockResolvedValue(undefined);
+
+vi.mock('@tauri-apps/api/window', () => ({
+  getCurrentWindow: () => ({
+    onCloseRequested: vi.fn(async (cb: (ev: { preventDefault: () => void }) => void) => {
+      closeHandlerRef.cb = cb;
+      return () => {
+        closeHandlerRef.cb = null;
+      };
+    }),
+    destroy: destroyMock,
+  }),
+}));
+
 vi.mock('@tauri-apps/plugin-dialog', () => ({
   open: vi.fn(),
   save: vi.fn(),
@@ -257,13 +274,15 @@ describe('App startup DataRoot recovery', () => {
     // Navigate away to Pengaturan tab; global activity chip stays visible
     await user.click(screen.getByRole('button', { name: 'Pengaturan' }));
     const chip = await screen.findByTestId('global-job-activity-chip');
-    expect(chip).toHaveTextContent('Mengunduh klip');
+    expect(chip).toHaveTextContent('Mengunduh 0%');
 
     await user.click(chip);
     await waitFor(() => {
       expect(commands.getProject).toHaveBeenCalledWith('proj-chip-1');
     });
-    expect(await screen.findByTestId('range-picker-view')).toHaveTextContent('Chip Target Project');
+    expect(await screen.findByTestId('download-progress-view')).toHaveTextContent(
+      'Chip Target Project'
+    );
   });
 
   it('opens EditorView directly when selecting a downloaded/edited project from Proyek terakhir', async () => {
@@ -563,5 +582,83 @@ describe('App startup DataRoot recovery', () => {
       expect(screen.queryByTestId('home-components-gate')).not.toBeInTheDocument();
       expect(screen.getByTestId('sidebar-health-indicator')).toHaveTextContent('Komponen siap');
     });
+  });
+
+  it('prompts confirmation before closing window while a download job is running', async () => {
+    const user = userEvent.setup();
+    destroyMock.mockClear();
+    closeHandlerRef.cb = null;
+    (window as unknown as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__ = {};
+
+    try {
+      vi.mocked(commands.getAppInfo).mockResolvedValue({
+        name: 'Klypwise',
+        version: '0.1.0-beta.1',
+        platform: 'windows',
+      });
+      vi.mocked(commands.getCrashRecoveryStatus).mockResolvedValue({
+        unclean_shutdown_detected: false,
+        previous_started_at: null,
+        crash_record: null,
+        banner_dismissed: true,
+      });
+      vi.mocked(commands.getWorkspaceStatus).mockResolvedValue({
+        is_initialized: true,
+        root: 'C:\\DataRoot\\Klypwise',
+        error_code: null,
+        error_message: null,
+        configured_root_unreachable: false,
+        unreachable_root_redacted: null,
+      });
+      vi.mocked(commands.getComponentsOverview).mockResolvedValue({
+        status: 'ok',
+        data: null as never,
+      });
+      vi.mocked(commands.getSettingsOverview).mockResolvedValue({
+        status: 'ok',
+        data: { ...makeFirstRunSettings(), first_run_notice_accepted: true },
+      });
+      vi.mocked(commands.listJobs).mockResolvedValue({
+        status: 'ok',
+        data: [
+          {
+            id: 'job-close-1',
+            project_id: 'proj-close-1',
+            kind: 'generate',
+            status: 'running',
+            stage: 'download',
+            progress_json: null,
+            error_code: null,
+            error_detail: null,
+            idempotency_key: 'k'.repeat(64),
+            attempt: 1,
+            created_at: 1_700_000_000,
+            started_at: 1_700_000_001,
+            finished_at: null,
+          },
+        ],
+      });
+      vi.mocked(commands.cancelJob).mockResolvedValue({ status: 'ok', data: true } as never);
+
+      render(<App />);
+      await waitFor(() => expect(closeHandlerRef.cb).not.toBeNull());
+      await screen.findByTestId('global-job-activity-chip');
+
+      const preventDefault = vi.fn();
+      const cb = closeHandlerRef.cb as ((ev: { preventDefault: () => void }) => void) | null;
+      cb?.({ preventDefault });
+      expect(preventDefault).toHaveBeenCalledTimes(1);
+
+      const dlg = await screen.findByTestId('close-confirm-job-dialog');
+      expect(dlg).toHaveTextContent('Ada proses sedang berjalan');
+      await user.click(screen.getByTestId('close-confirm-cancel-btn'));
+
+      await waitFor(() => {
+        expect(commands.cancelJob).toHaveBeenCalledWith('job-close-1');
+        expect(destroyMock).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      delete (window as unknown as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__;
+    }
   });
 });

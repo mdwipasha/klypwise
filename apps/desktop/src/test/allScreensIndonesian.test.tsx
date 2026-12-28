@@ -592,17 +592,11 @@ describe('All top-level screens render Indonesian by default with zero English l
           download_prior_startup_seconds: 10,
           can_force_timecode_only: false,
         }}
-        projectJob={null}
-        projectJobEvent={null}
-        busyJobError={null}
         onBackHome={vi.fn()}
         onOpenDiagnostics={vi.fn()}
-        onOpenComponents={vi.fn()}
         onProjectUpdated={vi.fn()}
         onStartGenerate={vi.fn(async () => null)}
-        onCancelJob={vi.fn(async () => undefined)}
-        onRetryJob={vi.fn(async () => null)}
-        onOpenEditor={vi.fn()}
+        onNavigateDownloading={vi.fn()}
       />
     );
     assertNoEnglishUiText(range.container, 'RangePickerView');

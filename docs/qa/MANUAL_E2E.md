@@ -89,3 +89,18 @@ Use this manual checklist to validate the full desktop application on a clean or
    - **Expected:** Export card shows extracted 9:16 thumbnail (`cache/exports-thumbs/<id>.jpg`), title, duration, size, resolution/fps/encoder, and date.
 6. Move or delete an exported `.mp4` file in Explorer, then reopen **Hasil klip**.
    - **Expected:** Card shows **File tidak ditemukan** chip, hides **Putar**/**Buka folder**, and offers **Hapus dari daftar**. Test **Hapus file** on another test clip and verify it moves to the Windows Recycle Bin.
+
+## 10. Pilih Rentang & Progres Unduhan (M2.2)
+
+1. Open a multi-hour VOD (e.g. `QOJIILaJKNc`) -> **Pilih rentang** (`Proyek / <judul> / Pilih rentang`).
+   - **Expected:** 16:9 player frame has zero overlays inside the iframe, loading skeleton transitions cleanly to the player; overview bar + zoomed detail bar (`1 / 5 / 15 / 60 mnt` presets + **Ikuti pilihan**) let you dial in a range near `01:30:00` in under ~30 s.
+2. Test keyboard shortcuts (`I`, `O`, `[`, `]`, `Shift+[`, `Shift+]`, `Space`, `L`), `Ctrl+K` palette commands (`Set mulai di sini`, etc.), and `role="slider"` handle keyboard navigation (`←`/`→` = 1 s, `Shift` = 5 s).
+3. Enable **Force timecode-only (DEV)** (or load an embed-disabled video).
+   - **Expected:** Calm info panel (*"Pratinjau tidak tersedia untuk video ini"*), owner restriction vs. load-timeout reason (**Coba lagi** shown only for load/timeout failures), and **Buka video di browser**.
+4. Exceed `max_range_seconds` (`300 s`).
+   - **Expected:** Calm inline amber warning (not red) explains the limit and disables **Lanjut ke unduh**.
+5. Start a valid download -> verify the full **Mengunduh klip** screen (`Proyek / <judul> / Mengunduh`, header chip `Mengunduh NN%`, stage chips, 6 px bar, ETA rounding, rate, collapsible **Detail proses**).
+6. Switch to **Hasil klip** or **Pengaturan** while downloading.
+   - **Expected:** Header activity chip stays visible and clicking it returns to **Mengunduh**; finishing while away triggers a completion Toast with **Lihat**.
+7. Test **Batal** -> confirmation dialog explains download restarts from zero. Repeat the exact same range to verify the cache-hit notice (*"Klip sudah ada — melewati unduhan."*).
+8. Kill the app mid-download and relaunch -> Beranda shows **Terputus** with **Ulangi** opening **Mengunduh**. Try closing the window via `X` mid-download -> confirmation dialog asks whether to keep open or cancel & close.

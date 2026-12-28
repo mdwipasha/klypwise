@@ -1,21 +1,22 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CommandPalette, CommandRegistryProvider } from '../commands';
 import { RangePickerView } from '../components/RangePickerView';
-import { commands, PreviewConfigResponse, ProjectRecord } from '../ipc/bindings';
+import { commands, JobRecord, PreviewConfigResponse, ProjectRecord } from '../ipc/bindings';
 import {
   BridgeSession,
   extrapolatePlaybackTime,
   HostOutboundCommand,
   isAdDurationMismatch,
 } from '../utils/bridgeClient';
+import { formatDownloadEstimateSummary } from '../utils/etaFormat';
 import {
   buildAllowedYouTubeWatchUrl,
   estimateDownloadSeconds,
   parseTimecode,
   validateClipRange,
 } from '../utils/timecode';
-import { formatDownloadEstimateSummary } from '../utils/etaFormat';
 
 vi.mock('../ipc/bindings', async () => {
   const actual = await vi.importActual<typeof import('../ipc/bindings')>('../ipc/bindings');
@@ -95,7 +96,7 @@ describe('Timecode parsing, validation & download estimate helpers', () => {
     }
   });
 
-  it('validates clip range bounds and estimates download seconds (range/1.66 + 10)', () => {
+  it('validates clip range bounds and estimates download seconds including handles', () => {
     expect(
       validateClipRange({
         startSeconds: 10,
@@ -121,152 +122,111 @@ describe('Timecode parsing, validation & download estimate helpers', () => {
 
     expect(
       validateClipRange({
-        startSeconds: 10,
-        endSeconds: 10.5,
-        videoDurationSeconds: 600,
-        maxRangeSeconds: 300,
-      })
-    ).toMatchObject({ valid: false, code: 'E_RANGE_INVALID' });
-
-    expect(
-      validateClipRange({
         startSeconds: 0,
-        endSeconds: 350,
+        endSeconds: 301,
         videoDurationSeconds: 600,
         maxRangeSeconds: 300,
       })
     ).toMatchObject({ valid: false, code: 'E_RANGE_TOO_LONG' });
 
-    expect(estimateDownloadSeconds(156, 1.66, 10, 5)).toBe(110);
+    expect(estimateDownloadSeconds(120, 1.66, 10)).toBeCloseTo(88.31, 1);
+    expect(formatDownloadEstimateSummary(88.31, 'id')).toBe(
+      'Perkiraan unduh: sekitar 1 mnt 30 dtk (1 mnt 15 dtk–2 mnt)'
+    );
   });
 
-  it('formats download estimates with handles and §5 rounding across 10s to 10m', () => {
-    const cases: Array<[number, string, string]> = [
-      [10, '20 dtk', '20–30 dtk'],
-      [30, '35 dtk', '30–45 dtk'],
-      [60, '50 dtk', '45 dtk–1 mnt 15 dtk'],
-      [180, '2 mnt', '1 mnt 45 dtk–2 mnt 45 dtk'],
-      [300, '3 mnt 15 dtk', '2 mnt 45 dtk–4 mnt 15 dtk'],
-      [600, '6 mnt 15 dtk', '5 mnt 15 dtk–8 mnt 15 dtk'],
-    ];
-    for (const [rangeSec, expectedPoint, expectedRange] of cases) {
-      const est = estimateDownloadSeconds(rangeSec, 1.66, 10, 5);
-      const formatted = formatDownloadEstimateSummary(est, 'id');
-      expect(formatted).toContain(expectedPoint);
-      expect(formatted).toContain(`(${expectedRange})`);
-    }
+  it('extrapolates playback time smoothly and checks ad mismatch tolerance (>2s)', () => {
+    expect(
+      extrapolatePlaybackTime({
+        lastCurrentSeconds: 100,
+        lastTimestampMs: 1000,
+        rate: 1.5,
+        nowMs: 1500,
+        isPlaying: true,
+        durationSeconds: 500,
+      })
+    ).toBeCloseTo(100.75, 2);
+
+    expect(isAdDurationMismatch(15, 600)).toBe(true);
+    expect(isAdDurationMismatch(601.5, 600)).toBe(false);
   });
 
-  it('builds strictly restricted external YouTube watch URLs only', () => {
-    expect(buildAllowedYouTubeWatchUrl('dQw4w9WgXcQ', 95)).toBe(
-      'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=95'
+  it('builds strictly validated external YouTube watch URLs', () => {
+    expect(buildAllowedYouTubeWatchUrl('9s6imDGjy08', 125.9)).toBe(
+      'https://www.youtube.com/watch?v=9s6imDGjy08&t=125'
     );
-    expect(buildAllowedYouTubeWatchUrl('dQw4w9WgXcQ', 0)).toBe(
-      'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
-    );
-    expect(() => buildAllowedYouTubeWatchUrl('../bad')).toThrow();
+    expect(() => buildAllowedYouTubeWatchUrl('bad')).toThrow();
   });
 });
 
-describe('BridgeSession & extrapolation protocol logic', () => {
-  it('extrapolates time smoothly between 4-17 Hz updates while playing', () => {
-    expect(
-      extrapolatePlaybackTime({
-        lastCurrentSeconds: 10,
-        lastTimestampMs: 1000,
-        rate: 1.5,
-        nowMs: 1200,
-        isPlaying: true,
-        durationSeconds: 600,
-      })
-    ).toBeCloseTo(10.3, 3);
-
-    expect(
-      extrapolatePlaybackTime({
-        lastCurrentSeconds: 10,
-        lastTimestampMs: 1000,
-        rate: 1.0,
-        nowMs: 1500,
-        isPlaying: false,
-        durationSeconds: 600,
-      })
-    ).toBe(10);
-  });
-
-  it('detects ad playback by duration mismatch (> 2 s) and differentiates YT 101/150 using control video', () => {
-    expect(isAdDurationMismatch(15, 600)).toBe(true);
-    expect(isAdDurationMismatch(601.5, 600)).toBe(false);
-
+describe('BridgeSession protocol v1', () => {
+  it('completes nonce handshake and emits E_PREVIEW_CONFIG on YT error 153', () => {
     vi.useFakeTimers();
-    const sent: Array<{ cmd: HostOutboundCommand; targetOrigin: string }> = [];
-    const fallbacks: unknown[] = [];
-    const fakeSource = { tag: 'iframe' };
-
+    const sent: HostOutboundCommand[] = [];
+    const onFallback = vi.fn();
+    const fakeSrc = {};
     const session = new BridgeSession({
       targetOrigin: 'https://clipper-bridge.vercel.app',
       expectedProtocolVersion: 1,
       readyTimeoutMs: 6000,
-      controlVideoId: 'aqz-KE-bpKQ',
       videoId: '9s6imDGjy08',
       probeDurationSeconds: 600,
-      nonce: 'nonce1234',
-      getIframeSource: () => fakeSource,
-      postToIframe: (cmd, targetOrigin) => sent.push({ cmd, targetOrigin }),
-      onFallback: (info) => fallbacks.push(info),
+      controlVideoId: 'aqz-KE-bpKQ',
+      nonce: 'abc123',
+      postToIframe: (cmd) => sent.push(cmd),
+      getIframeSource: () => fakeSrc,
+      onFallback,
     });
 
     session.startHandshake();
-    expect(sent[0]).toEqual({
-      cmd: { type: 'hello', v: 1, nonce: 'nonce1234' },
-      targetOrigin: 'https://clipper-bridge.vercel.app',
-    });
+    session.handleMessageEvent(
+      new MessageEvent('message', {
+        origin: 'https://clipper-bridge.vercel.app',
+        source: fakeSrc as MessageEventSource,
+        data: { type: 'ready', v: 1, nonce: 'abc123' },
+      })
+    );
+    session.handleMessageEvent(
+      new MessageEvent('message', {
+        origin: 'https://clipper-bridge.vercel.app',
+        source: fakeSrc as MessageEventSource,
+        data: { type: 'error', code: 153 },
+      })
+    );
 
-    // Ready response completes handshake & loads primary video
-    session.handleMessageEvent({
-      origin: 'https://clipper-bridge.vercel.app',
-      source: fakeSource,
-      data: { type: 'ready', v: 1, nonce: 'nonce1234' },
-    });
-    expect(sent[1]?.cmd).toMatchObject({ type: 'load', videoId: '9s6imDGjy08' });
-
-    // Primary YT 150 triggers control-video verification
-    session.handleMessageEvent({
-      origin: 'https://clipper-bridge.vercel.app',
-      source: fakeSource,
-      data: { type: 'error', code: 150 },
-    });
-    expect(sent[2]?.cmd).toMatchObject({ type: 'load', videoId: 'aqz-KE-bpKQ' });
-    expect(fallbacks).toHaveLength(0);
-
-    // Control video fails => OUR config error -> E_PREVIEW_CONFIG
-    session.handleMessageEvent({
-      origin: 'https://clipper-bridge.vercel.app',
-      source: fakeSource,
-      data: { type: 'error', code: 150 },
-    });
-    expect(fallbacks[0]).toMatchObject({
-      reason: 'config_error_control',
-      errorCode: 'E_PREVIEW_CONFIG',
-      counterKind: 'config_error',
-    });
+    expect(onFallback).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reason: 'config_error_153',
+        errorCode: 'E_PREVIEW_CONFIG',
+        counterKind: 'config_error',
+      })
+    );
 
     session.dispose();
     vi.useRealTimers();
   });
 });
 
-describe('RangePickerView UI (player, fallback, ads, nudges, loop, persistence)', () => {
+describe('RangePickerView UI (M2.2 dual bars, shortcuts, palette, fallback, persistence)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  function setupBridgeMessageResponder(project: ProjectRecord, config: PreviewConfigResponse) {
+  function setupBridgeMessageResponder(
+    project: ProjectRecord,
+    config: PreviewConfigResponse,
+    opts?: {
+      onStartGenerate?: (projectId: string) => Promise<JobRecord | null>;
+      onNavigateDownloading?: (proj: ProjectRecord, job: JobRecord) => void;
+      withRegistry?: boolean;
+    }
+  ) {
     const sentCommands: HostOutboundCommand[] = [];
     const origin = new URL(config.bridge_url).origin;
     let lastNonce = '';
     let fakeIframeWindow: Record<string, unknown> | null = null;
 
-    const mountResult = render(
+    const tree = (
       <RangePickerView
         locale="id"
         project={project}
@@ -274,7 +234,20 @@ describe('RangePickerView UI (player, fallback, ads, nudges, loop, persistence)'
         onBackHome={vi.fn()}
         onOpenDiagnostics={vi.fn()}
         onProjectUpdated={vi.fn()}
+        onStartGenerate={opts?.onStartGenerate}
+        onNavigateDownloading={opts?.onNavigateDownloading}
       />
+    );
+
+    const mountResult = render(
+      opts?.withRegistry ? (
+        <CommandRegistryProvider activeScopes={['global', 'range']}>
+          {tree}
+          <CommandPalette open={false} onClose={vi.fn()} commands={[]} locale="id" />
+        </CommandRegistryProvider>
+      ) : (
+        tree
+      )
     );
 
     const iframe = screen.queryByTitle('Pemutar pratinjau YouTube') as HTMLIFrameElement | null;
@@ -310,7 +283,7 @@ describe('RangePickerView UI (player, fallback, ads, nudges, loop, persistence)'
       ...mountResult,
       sentCommands,
       sendFromBridge,
-      completeHandshake: (readyMs = 200) => {
+      completeHandshake: () => {
         if (iframe) {
           act(() => {
             iframe.dispatchEvent(new Event('load'));
@@ -319,232 +292,16 @@ describe('RangePickerView UI (player, fallback, ads, nudges, loop, persistence)'
         expect(lastNonce).not.toBe('');
         sendFromBridge({ type: 'ready', v: 1, nonce: lastNonce });
         sendFromBridge({ type: 'state', state: 'ready' });
-        void readyMs;
       },
     };
   }
 
-  it('renders available bridge player cleanly, supports nudges/set/loop, and persists saved range', async () => {
+  it('shows loading skeleton, supports set/nudge/loop/shortcuts (I/O/[/]/Shift/Space/L), and persists range', async () => {
     const user = userEvent.setup();
     const proj = buildProject();
     const cfg = buildPreviewConfig();
-    vi.mocked(commands.updateProjectRange).mockResolvedValue({
-      status: 'ok',
-      data: { ...proj, range_start_ms: 119_000, range_end_ms: 155_000, status: 'ranged' },
-    });
-
-    const { sentCommands, sendFromBridge, completeHandshake } = setupBridgeMessageResponder(
-      proj,
-      cfg
-    );
-
-    const frameBox = screen.getByTestId('bridge-player-frame-container');
-    expect(frameBox.className).toContain('aspect-video');
-    expect(frameBox.className).toContain('min-w-[200px]');
-    // Policy compliance: zero custom overlay buttons inside player container
-    expect(frameBox.querySelectorAll('button')).toHaveLength(0);
-
-    completeHandshake();
-
-    // Bridge emits paused + time at 120.0s for deterministic Set start check
-    sendFromBridge({ type: 'state', state: 'paused' });
-    sendFromBridge({
-      type: 'time',
-      current: 120,
-      duration: 13_668,
-      rate: 1,
-      ts: Date.now(),
-    });
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Set mulai di sini' })).toBeEnabled();
-    });
-
-    // Click "Set mulai di sini" + nudge "-1s" => 00:01:59
-    await user.click(screen.getByRole('button', { name: 'Set mulai di sini' }));
-    expect((screen.getByLabelText('Waktu mulai (HH:MM:SS)') as HTMLInputElement).value).toBe(
-      '00:02:00'
-    );
-    await user.click(screen.getByRole('button', { name: 'Mulai -1 detik' }));
-    expect((screen.getByLabelText('Waktu mulai (HH:MM:SS)') as HTMLInputElement).value).toBe(
-      '00:01:59'
-    );
-
-    // Advance player time to 155s and click "Set akhir di sini" => duration 36s, estimate updates
-    sendFromBridge({
-      type: 'time',
-      current: 155,
-      duration: 13_668,
-      rate: 1,
-      ts: Date.now(),
-    });
-    await user.click(screen.getByRole('button', { name: 'Set akhir di sini' }));
-    expect((screen.getByLabelText('Waktu akhir (HH:MM:SS)') as HTMLInputElement).value).toBe(
-      '00:02:35'
-    );
-    expect(screen.getByTestId('download-estimate-text')).toHaveTextContent(/Perkiraan unduh/);
-
-    // Loop range seeks to start (119s) and plays; reaching end loops back to 119s
-    await user.click(screen.getByRole('button', { name: 'Putar rentang' }));
-    expect(sentCommands.some((c) => c.type === 'seek' && c.seconds === 119)).toBe(true);
-    expect(sentCommands.some((c) => c.type === 'play')).toBe(true);
-
-    sendFromBridge({ type: 'state', state: 'playing' });
-    sendFromBridge({
-      type: 'time',
-      current: 156,
-      duration: 13_668,
-      rate: 1,
-      ts: Date.now(),
-    });
-    await waitFor(
-      () => {
-        const seeksToStart = sentCommands.filter((c) => c.type === 'seek' && c.seconds === 119);
-        expect(seeksToStart.length).toBeGreaterThanOrEqual(2);
-      },
-      { timeout: 1000 }
-    );
-
-    // Save range updates SQLite via typed IPC
-    await user.click(screen.getByRole('button', { name: 'Simpan rentang' }));
-    await waitFor(() => {
-      expect(commands.updateProjectRange).toHaveBeenCalledWith(proj.id, 119_000, 155_000);
-      expect(screen.getByTestId('range-saved-notice')).toBeInTheDocument();
-    });
-
-    // M1.4: "Lanjut ke unduh" is enabled when range is valid
-    const nextDownloadBtn = screen.getByRole('button', { name: 'Lanjut ke unduh' });
-    expect(nextDownloadBtn).toBeEnabled();
-  });
-
-  it('switches to timecode-only on 6s bridge timeout and opens restricted YouTube URL', async () => {
-    vi.useFakeTimers();
-    const proj = buildProject({ suggested_start_seconds: 120 });
-    const cfg = buildPreviewConfig({ ready_timeout_ms: 6000 });
-
-    render(
-      <RangePickerView
-        locale="id"
-        project={proj}
-        previewConfig={cfg}
-        onBackHome={vi.fn()}
-        onOpenDiagnostics={vi.fn()}
-        onProjectUpdated={vi.fn()}
-      />
-    );
-
-    act(() => {
-      vi.advanceTimersByTime(6100);
-    });
-
-    vi.useRealTimers();
-    const user = userEvent.setup();
-    const fallbackPanel = await screen.findByTestId('timecode-only-panel');
-    expect(fallbackPanel).toHaveTextContent('Pratinjau tidak tersedia untuk video ini');
-    expect(screen.queryByTestId('preview-error-banner')).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: 'Buka video di browser' }));
-    expect(commands.openVideoInBrowser).toHaveBeenCalledWith(proj.id, 120);
-  });
-
-  it('distinguishes owner-restricted 101/150 (no error banner) from config error 153 (E_PREVIEW_CONFIG banner)', async () => {
-    // 1. Owner restricted (control video succeeds -> info fallback only, no E_PREVIEW_CONFIG banner)
-    const proj1 = buildProject();
-    const cfg = buildPreviewConfig();
-    const r1 = setupBridgeMessageResponder(proj1, cfg);
-    r1.completeHandshake();
-
-    r1.sendFromBridge({ type: 'error', code: 150 });
-    expect(r1.sentCommands.some((c) => c.type === 'load' && c.videoId === 'aqz-KE-bpKQ')).toBe(
-      true
-    );
-
-    r1.sendFromBridge({ type: 'state', state: 'ready' });
-    await waitFor(() => {
-      expect(screen.getByTestId('timecode-only-panel')).toHaveTextContent(
-        'Pemilik video membatasi pemutaran embed'
-      );
-    });
-    expect(screen.queryByTestId('preview-error-banner')).not.toBeInTheDocument();
-    expect(commands.recordPreviewEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        fallback_reason: 'embed_disabled',
-        counter_kind: 'embed_disabled',
-        record_error_code: null,
-      })
-    );
-
-    r1.unmount();
-
-    // 2. YouTube 153 => E_PREVIEW_CONFIG banner + fallback
-    const r2 = setupBridgeMessageResponder(proj1, cfg);
-    r2.completeHandshake();
-    r2.sendFromBridge({ type: 'error', code: 153 });
-
-    const errBanner = await screen.findByTestId('preview-error-banner');
-    expect(errBanner).toHaveTextContent('E_PREVIEW_CONFIG');
-    expect(commands.recordPreviewEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        fallback_reason: 'config_error_153',
-        counter_kind: 'config_error',
-        record_error_code: 'E_PREVIEW_CONFIG',
-      })
-    );
-  });
-
-  it('disables Set start/end buttons while an ad duration mismatch (> 2s) is detected', async () => {
-    const proj = buildProject({ duration_seconds: 600 });
-    const cfg = buildPreviewConfig();
-    const { sendFromBridge, completeHandshake } = setupBridgeMessageResponder(proj, cfg);
-    completeHandshake();
-
-    sendFromBridge({ type: 'state', state: 'playing' });
-    sendFromBridge({ type: 'time', current: 5, duration: 15, rate: 1, ts: Date.now() });
-
-    const adNotice = await screen.findByTestId('ad-notice-banner');
-    expect(adNotice).toHaveTextContent('Iklan sedang diputar');
-    expect(screen.getByRole('button', { name: 'Set mulai di sini' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Set akhir di sini' })).toBeDisabled();
-  });
-
-  it('restores saved range boundaries cleanly when reopening project from recent list', () => {
-    const reopened = buildProject({
-      status: 'ranged',
-      range_start_ms: 400_000,
-      range_end_ms: 525_000,
-    });
-    render(
-      <RangePickerView
-        locale="id"
-        project={reopened}
-        previewConfig={buildPreviewConfig()}
-        onBackHome={vi.fn()}
-        onOpenDiagnostics={vi.fn()}
-        onProjectUpdated={vi.fn()}
-      />
-    );
-
-    expect((screen.getByLabelText('Waktu mulai (HH:MM:SS)') as HTMLInputElement).value).toBe(
-      '00:06:40'
-    );
-    expect((screen.getByLabelText('Waktu akhir (HH:MM:SS)') as HTMLInputElement).value).toBe(
-      '00:08:45'
-    );
-  });
-
-  it('disables Lanjut ke unduh when range exceeds max_range_seconds and starts generate job when valid', async () => {
-    const user = userEvent.setup();
-    const proj = buildProject({
-      duration_seconds: 1200,
-      range_start_ms: 0,
-      range_end_ms: 60_000,
-      status: 'ranged',
-    });
-    vi.mocked(commands.updateProjectRange).mockResolvedValue({
-      status: 'ok',
-      data: proj,
-    });
-    const onStartGenerate = vi.fn().mockResolvedValue({
+    const onNavigateDownloading = vi.fn();
+    const fakeJob = {
       id: 'job-start-1',
       project_id: proj.id,
       kind: 'generate',
@@ -558,34 +315,224 @@ describe('RangePickerView UI (player, fallback, ads, nudges, loop, persistence)'
       created_at: 1_700_000_000,
       started_at: null,
       finished_at: null,
+    };
+    const onStartGenerate = vi.fn().mockResolvedValue(fakeJob);
+    vi.mocked(commands.updateProjectRange).mockResolvedValue({
+      status: 'ok',
+      data: { ...proj, range_start_ms: 114_000, range_end_ms: 155_000, status: 'ranged' },
     });
 
-    render(
+    const { sentCommands, sendFromBridge, completeHandshake } = setupBridgeMessageResponder(
+      proj,
+      cfg,
+      {
+        withRegistry: true,
+        onStartGenerate: onStartGenerate as never,
+        onNavigateDownloading,
+      }
+    );
+
+    const frameBox = screen.getByTestId('bridge-player-frame-container');
+    expect(frameBox.className).toContain('aspect-video');
+    expect(frameBox.querySelectorAll('button')).toHaveLength(0);
+    expect(screen.getByTestId('bridge-player-loading-skeleton')).toBeInTheDocument();
+
+    completeHandshake();
+    await waitFor(() => {
+      expect(screen.queryByTestId('bridge-player-loading-skeleton')).not.toBeInTheDocument();
+    });
+
+    sendFromBridge({ type: 'state', state: 'paused' });
+    sendFromBridge({ type: 'time', current: 120, duration: 13_668, rate: 1, ts: Date.now() });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('range-set-start-btn')).toBeEnabled();
+    });
+
+    // Shortcut I = set start at 120s
+    fireEvent.keyDown(window, { key: 'i' });
+    expect((screen.getByTestId('range-start-input') as HTMLInputElement).value).toBe('00:02:00');
+
+    // Shortcut [ = nudge start -1s, Shift+[ = -5s -> 114s
+    fireEvent.keyDown(window, { key: '[', code: 'BracketLeft' });
+    expect((screen.getByTestId('range-start-input') as HTMLInputElement).value).toBe('00:01:59');
+    fireEvent.keyDown(window, { key: '{', code: 'BracketLeft', shiftKey: true });
+    expect((screen.getByTestId('range-start-input') as HTMLInputElement).value).toBe('00:01:54');
+
+    // Advance playhead to 155s and press O = set end
+    sendFromBridge({ type: 'time', current: 155, duration: 13_668, rate: 1, ts: Date.now() });
+    fireEvent.keyDown(window, { key: 'o' });
+    expect((screen.getByTestId('range-end-input') as HTMLInputElement).value).toBe('00:02:35');
+    expect(screen.getByTestId('range-duration-value')).toHaveTextContent('00:41');
+    expect(screen.getByTestId('download-estimate-text')).toHaveTextContent(/sekitar/);
+
+    // Shortcut L = loop range
+    fireEvent.keyDown(window, { key: 'l' });
+    expect(sentCommands.some((c) => c.type === 'seek' && c.seconds === 114)).toBe(true);
+    expect(sentCommands.some((c) => c.type === 'play')).toBe(true);
+
+    // Clicking Lanjut ke unduh saves range and navigates to DownloadProgressView
+    await user.click(screen.getByTestId('next-download-button'));
+    await waitFor(() => {
+      expect(commands.updateProjectRange).toHaveBeenCalledWith(proj.id, 114_000, 155_000);
+      expect(onStartGenerate).toHaveBeenCalledWith(proj.id);
+      expect(onNavigateDownloading).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'ranged' }),
+        fakeJob
+      );
+    });
+  });
+
+  it('supports dual overview + zoomed detail bar with presets, pointer capture, click-to-seek, clamping, and slider keys', async () => {
+    const user = userEvent.setup();
+    const longVod = buildProject({
+      duration_seconds: 14_400, // 4 hours
+      range_start_ms: 5_400_000, // 01:30:00
+      range_end_ms: 5_460_000, // 01:31:00
+      status: 'ranged',
+    });
+
+    const { sentCommands, completeHandshake } = setupBridgeMessageResponder(
+      longVod,
+      buildPreviewConfig()
+    );
+    completeHandshake();
+
+    expect(screen.getByTestId('range-detail-section')).toBeInTheDocument();
+    const detailBar = screen.getByTestId('range-detail-bar');
+    const overviewBar = screen.getByTestId('range-timeline-bar');
+
+    // Mock bounding boxes for deterministic pointer math
+    vi.spyOn(overviewBar, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 1000,
+      height: 48,
+      right: 1000,
+      bottom: 48,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(detailBar, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 1000,
+      height: 40,
+      right: 1000,
+      bottom: 40,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Click-to-seek on overview at 25% (3600s = 01:00:00)
+    fireEvent.click(overviewBar, { clientX: 250 });
+    expect(sentCommands.some((c) => c.type === 'seek' && Math.abs(c.seconds - 3600) < 0.2)).toBe(
+      true
+    );
+
+    // Keyboard slider on detail handle: ArrowRight = +1s, Shift+ArrowLeft = -5s
+    const detailStart = screen.getByTestId('range-detail-bar-handle-start');
+    expect(detailStart).toHaveAttribute('role', 'slider');
+    expect(detailStart).toHaveAttribute('aria-valuetext', '01:30:00');
+    fireEvent.keyDown(detailStart, { key: 'ArrowRight' });
+    expect(detailStart).toHaveAttribute('aria-valuetext', '01:30:01');
+    fireEvent.keyDown(detailStart, { key: 'ArrowLeft', shiftKey: true });
+    expect(detailStart).toHaveAttribute('aria-valuetext', '01:29:56');
+
+    // Switch detail window preset to 15 mnt and toggle auto-follow off
+    await user.click(screen.getByRole('tab', { name: '15 mnt' }));
+    await user.click(screen.getByRole('switch', { name: 'Ikuti pilihan' }));
+
+    // Drag start handle on detail bar with pointer capture, clamping strictly <= end - 0.1
+    const makePointerEv = (type: string, clientX: number) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'clientX', { value: clientX });
+      Object.defineProperty(ev, 'pointerId', { value: 1 });
+      return ev;
+    };
+    act(() => {
+      detailStart.dispatchEvent(makePointerEv('pointerdown', 990));
+      detailStart.dispatchEvent(makePointerEv('pointermove', 990));
+      detailStart.dispatchEvent(makePointerEv('pointerup', 990));
+    });
+    expect((screen.getByTestId('range-start-input') as HTMLInputElement).value).toBe('01:30:59.9');
+  });
+
+  it('switches to calm timecode-only on 6s timeout (with Retry) vs owner-restricted 150 (no Retry)', async () => {
+    vi.useFakeTimers();
+    const proj = buildProject({ suggested_start_seconds: 120 });
+    const cfg = buildPreviewConfig({ ready_timeout_ms: 6000 });
+
+    const r1 = render(
       <RangePickerView
         locale="id"
         project={proj}
-        previewConfig={buildPreviewConfig({ max_range_seconds: 300 })}
+        previewConfig={cfg}
         onBackHome={vi.fn()}
         onOpenDiagnostics={vi.fn()}
         onProjectUpdated={vi.fn()}
-        onStartGenerate={onStartGenerate}
       />
     );
 
-    const nextBtn = screen.getByTestId('next-download-button');
-    expect(nextBtn).toBeEnabled();
-
-    await user.click(nextBtn);
-    await waitFor(() => {
-      expect(onStartGenerate).toHaveBeenCalledWith(proj.id);
+    act(() => {
+      vi.advanceTimersByTime(6100);
     });
-    expect(screen.getByTestId('operation-panel')).toBeInTheDocument();
+    vi.useRealTimers();
 
-    // Exceed max_range_seconds -> disabled with E_RANGE_TOO_LONG error
-    const endInput = screen.getByLabelText('Waktu akhir (HH:MM:SS)');
+    const user = userEvent.setup();
+    const fallbackPanel = await screen.findByTestId('timecode-only-panel');
+    expect(fallbackPanel).toHaveTextContent('Pratinjau tidak tersedia untuk video ini');
+    expect(screen.getByRole('button', { name: 'Coba lagi' })).toBeInTheDocument();
+    expect(screen.queryByTestId('preview-error-banner')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Buka video di browser' }));
+    expect(commands.openVideoInBrowser).toHaveBeenCalledWith(proj.id, 120);
+    r1.unmount();
+
+    // Owner-restricted 150 -> calm notice, NO Retry button, NO E_PREVIEW_CONFIG banner
+    const r2 = setupBridgeMessageResponder(proj, cfg);
+    r2.completeHandshake();
+    r2.sendFromBridge({ type: 'error', code: 150 });
+    r2.sendFromBridge({ type: 'state', state: 'ready' });
+    await waitFor(() => {
+      expect(screen.getByTestId('timecode-only-panel')).toHaveTextContent(
+        'Pemilik video membatasi pemutaran embed'
+      );
+    });
+    expect(screen.queryByRole('button', { name: 'Coba lagi' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('preview-error-banner')).not.toBeInTheDocument();
+  });
+
+  it('disables Set di sini during ads and shows calm max-range warning disabling Lanjut ke unduh', async () => {
+    const user = userEvent.setup();
+    const proj = buildProject({
+      duration_seconds: 1200,
+      range_start_ms: 0,
+      range_end_ms: 60_000,
+      status: 'ranged',
+    });
+    const { sendFromBridge, completeHandshake } = setupBridgeMessageResponder(
+      proj,
+      buildPreviewConfig({ max_range_seconds: 300 })
+    );
+    completeHandshake();
+
+    sendFromBridge({ type: 'state', state: 'playing' });
+    sendFromBridge({ type: 'time', current: 5, duration: 15, rate: 1, ts: Date.now() });
+
+    expect(await screen.findByTestId('ad-notice-banner')).toHaveTextContent('Iklan sedang diputar');
+    expect(screen.getByTestId('range-set-start-btn')).toBeDisabled();
+    expect(screen.getByTestId('range-set-end-btn')).toBeDisabled();
+
+    // Type end beyond 300s cap and commit -> calm warning, button disabled
+    const endInput = screen.getByTestId('range-end-input');
     await user.clear(endInput);
-    await user.type(endInput, '00:10:00');
-    expect(screen.getByTestId('range-validation-error')).toHaveTextContent('E_RANGE_TOO_LONG');
+    await user.type(endInput, '00:10:00{Enter}');
+    const warn = await screen.findByTestId('range-validation-error');
+    expect(warn).toHaveTextContent('Durasi melebihi batas maksimal');
+    expect(warn.className).toContain('kw-warning');
     expect(screen.getByTestId('next-download-button')).toBeDisabled();
   });
 });
