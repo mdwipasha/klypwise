@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Current schema version. Bump this when adding new migrations.
-pub const CURRENT_SCHEMA_VERSION: u32 = 6;
+pub const CURRENT_SCHEMA_VERSION: u32 = 7;
 
 pub const ERROR_EVENT_RETENTION_DAYS: u64 = 30;
 pub const ERROR_EVENT_MAX_ROWS: usize = 500;
@@ -58,6 +58,7 @@ pub struct ComponentRow {
     pub quarantine_reason: Option<String>,
     pub installed_at: u64,
     pub updated_at: u64,
+    pub source: String, // "bundled" | "downloaded" | "custom"
 }
 
 /// Persisted structured core error event row in SQLite `error_events` table.
@@ -97,6 +98,8 @@ pub struct SafeJobSummary {
     pub stage: Option<String>,
     pub error_code: Option<String>,
     pub video_id: Option<String>,
+    pub output_width: Option<u32>,
+    pub output_height: Option<u32>,
     pub created_at: u64,
     pub finished_at: Option<u64>,
     pub error_detail_redacted: Option<String>,
@@ -182,6 +185,78 @@ pub struct PreviewCountersSnapshot {
     pub embed_disabled_count: u32,
     pub fallback_count: u32,
     pub config_error_count: u32,
+}
+
+/// Counts of timing sources produced during a caption run (zero transcript text).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CaptionTimingMix {
+    pub dtw: u64,
+    pub interpolated: u64,
+    pub segment: u64,
+}
+
+impl CaptionTimingMix {
+    pub fn total(&self) -> u64 {
+        self.dtw
+            .saturating_add(self.interpolated)
+            .saturating_add(self.segment)
+    }
+}
+
+/// Counts of user caption edits on a composition (no word text stored).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CaptionEditCounts {
+    pub words_edited: u64,
+    pub words_deleted: u64,
+    pub words_inserted: u64,
+    pub timing_nudges: u64,
+}
+
+/// Per-caption-run privacy-safe quality metrics stored locally (no text, no network).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CaptionRunMetric {
+    pub run_id: String,
+    pub model: String,
+    pub rtf: f64,
+    pub dtw_ratio: f64,
+    pub words_total: u64,
+    pub words_edited: u64,
+    pub words_deleted: u64,
+    pub words_inserted: u64,
+    pub timing_nudges: u64,
+    pub timing_mix: CaptionTimingMix,
+    pub ts: u64,
+}
+
+/// Aggregate local caption-quality metrics parsed from allowlisted settings.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CaptionQualitySummary {
+    pub runs_count: u64,
+    pub words_total: u64,
+    pub words_edited: u64,
+    pub words_deleted: u64,
+    pub words_inserted: u64,
+    pub timing_nudges: u64,
+    pub timing_mix: CaptionTimingMix,
+    pub last_model: Option<String>,
+    pub last_rtf: Option<f64>,
+    pub last_dtw_ratio: Option<f64>,
+    pub recent_runs: Vec<CaptionRunMetric>,
+}
+
+impl CaptionQualitySummary {
+    /// Edit rate = (words_edited + words_deleted + words_inserted) / words_total in [0, ∞).
+    pub fn edit_rate(&self) -> f64 {
+        if self.words_total == 0 {
+            0.0
+        } else {
+            let changed = self
+                .words_edited
+                .saturating_add(self.words_deleted)
+                .saturating_add(self.words_inserted);
+            changed as f64 / self.words_total as f64
+        }
+    }
 }
 
 fn unix_now_secs() -> u64 {
@@ -377,6 +452,16 @@ impl LocalStore {
                 })?;
             conn.pragma_update(None, "user_version", 6)?;
             tracing::info!("Database migrated to schema version 6");
+        }
+
+        if version < 7 {
+            conn.execute_batch(MIGRATION_V7)
+                .map_err(|e| StoreError::MigrationFailed {
+                    version: 7,
+                    detail: e.to_string(),
+                })?;
+            conn.pragma_update(None, "user_version", 7)?;
+            tracing::info!("Database migrated to schema version 7");
         }
 
         let final_version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -579,6 +664,7 @@ impl LocalStore {
             quarantine_reason: r.get(10)?,
             installed_at: r.get::<_, i64>(11)? as u64,
             updated_at: r.get::<_, i64>(12)? as u64,
+            source: r.get(13)?,
         })
     }
 
@@ -598,7 +684,7 @@ impl LocalStore {
         let mut stmt = conn.prepare_cached(
             "SELECT component, version, kind, install_rel_path, status, is_current, is_previous,
                     manifest_sequence, files_json, capability_report_json, quarantine_reason,
-                    installed_at, updated_at
+                    installed_at, updated_at, source
              FROM components
              WHERE component = ?1 AND version = ?2",
         )?;
@@ -618,7 +704,7 @@ impl LocalStore {
         let mut stmt = conn.prepare_cached(
             "SELECT component, version, kind, install_rel_path, status, is_current, is_previous,
                     manifest_sequence, files_json, capability_report_json, quarantine_reason,
-                    installed_at, updated_at
+                    installed_at, updated_at, source
              FROM components
              WHERE component = ?1 AND is_current = 1 AND status = 'installed'",
         )?;
@@ -638,7 +724,7 @@ impl LocalStore {
         let mut stmt = conn.prepare_cached(
             "SELECT component, version, kind, install_rel_path, status, is_current, is_previous,
                     manifest_sequence, files_json, capability_report_json, quarantine_reason,
-                    installed_at, updated_at
+                    installed_at, updated_at, source
              FROM components
              WHERE component = ?1 AND is_previous = 1 AND status = 'installed'",
         )?;
@@ -658,7 +744,7 @@ impl LocalStore {
         let mut stmt = conn.prepare_cached(
             "SELECT component, version, kind, install_rel_path, status, is_current, is_previous,
                     manifest_sequence, files_json, capability_report_json, quarantine_reason,
-                    installed_at, updated_at
+                    installed_at, updated_at, source
              FROM components
              WHERE component = ?1
              ORDER BY is_current DESC, is_previous DESC, installed_at DESC, manifest_sequence DESC",
@@ -675,7 +761,7 @@ impl LocalStore {
         let mut stmt = conn.prepare_cached(
             "SELECT component, version, kind, install_rel_path, status, is_current, is_previous,
                     manifest_sequence, files_json, capability_report_json, quarantine_reason,
-                    installed_at, updated_at
+                    installed_at, updated_at, source
              FROM components
              ORDER BY component ASC, is_current DESC, is_previous DESC, installed_at DESC",
         )?;
@@ -685,10 +771,10 @@ impl LocalStore {
         Ok(rows)
     }
 
-    /// Atomically promotes `(component, version)` to `is_current = 1` in a single transaction,
-    /// demoting any distinct previously current `installed` version to `is_previous = 1`.
+    /// Atomically promotes `(component, version)` to `is_current = 1` with explicit `source`
+    /// (`bundled` | `downloaded` | `custom`), demoting any distinct prior active version to `is_previous = 1`.
     #[allow(clippy::too_many_arguments)]
-    pub fn set_component_installed_current(
+    pub fn set_component_installed_current_with_source(
         &self,
         component: &str,
         version: &str,
@@ -698,6 +784,7 @@ impl LocalStore {
         files_json: &str,
         capability_report_json: Option<&str>,
         installed_at: u64,
+        source: &str,
     ) -> Result<(), StoreError> {
         let now = unix_now_secs() as i64;
         let mut conn = self.lock_conn()?;
@@ -724,7 +811,6 @@ impl LocalStore {
                  WHERE component = ?1 AND is_current = 1 AND status = 'installed'",
                 params![component, now],
             )?;
-            // Also clear any stray is_current=1 (e.g. from unexpected state) so partial index holds
             tx.execute(
                 "UPDATE components SET is_current = 0, updated_at = ?2
                  WHERE component = ?1 AND is_current = 1",
@@ -742,8 +828,8 @@ impl LocalStore {
             "INSERT INTO components (
                 component, version, kind, install_rel_path, status, is_current, is_previous,
                 manifest_sequence, files_json, capability_report_json, quarantine_reason,
-                installed_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, 'installed', 1, 0, ?5, ?6, ?7, NULL, ?8, ?9)
+                installed_at, updated_at, source
+             ) VALUES (?1, ?2, ?3, ?4, 'installed', 1, 0, ?5, ?6, ?7, NULL, ?8, ?9, ?10)
              ON CONFLICT(component, version) DO UPDATE SET
                 kind = excluded.kind,
                 install_rel_path = excluded.install_rel_path,
@@ -754,7 +840,8 @@ impl LocalStore {
                 files_json = excluded.files_json,
                 capability_report_json = COALESCE(excluded.capability_report_json, components.capability_report_json),
                 quarantine_reason = NULL,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                source = excluded.source",
             params![
                 component,
                 version,
@@ -764,11 +851,49 @@ impl LocalStore {
                 files_json,
                 capability_report_json,
                 installed_at as i64,
-                now
+                now,
+                source
             ],
         )?;
 
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Atomically promotes `(component, version)` (`source = 'downloaded'`) to `is_current = 1`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_component_installed_current(
+        &self,
+        component: &str,
+        version: &str,
+        kind: &str,
+        install_rel_path: &str,
+        manifest_sequence: u64,
+        files_json: &str,
+        capability_report_json: Option<&str>,
+        installed_at: u64,
+    ) -> Result<(), StoreError> {
+        self.set_component_installed_current_with_source(
+            component,
+            version,
+            kind,
+            install_rel_path,
+            manifest_sequence,
+            files_json,
+            capability_report_json,
+            installed_at,
+            "downloaded",
+        )
+    }
+
+    /// Clears `is_current` on all installed rows for `component` so resolution falls back cleanly to the bundled tier.
+    pub fn deactivate_downloaded_component(&self, component: &str) -> Result<(), StoreError> {
+        let now = unix_now_secs() as i64;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE components SET is_current = 0, updated_at = ?2 WHERE component = ?1 AND is_current = 1",
+            params![component, now],
+        )?;
         Ok(())
     }
 
@@ -964,8 +1089,8 @@ impl LocalStore {
                 "INSERT INTO components (
                     component, version, kind, install_rel_path, status, is_current, is_previous,
                     manifest_sequence, files_json, capability_report_json, quarantine_reason,
-                    installed_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    installed_at, updated_at, source
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     r.component,
                     r.version,
@@ -980,6 +1105,7 @@ impl LocalStore {
                     r.quarantine_reason,
                     r.installed_at as i64,
                     r.updated_at as i64,
+                    r.source,
                 ],
             )?;
         }
@@ -1172,6 +1298,22 @@ impl LocalStore {
             "preview_last_bridge_ready_ms",
             "preview_last_fallback_reason",
             "preview_last_yt_error_code",
+            "caption_runs_count",
+            "caption_words_total",
+            "caption_words_edited",
+            "caption_words_deleted",
+            "caption_words_inserted",
+            "caption_timing_nudges",
+            "caption_dtw_words",
+            "caption_interpolated_words",
+            "caption_segment_words",
+            "caption_last_model",
+            "caption_last_rtf",
+            "caption_last_dtw_ratio",
+            "caption_last_timing_mix",
+            "caption_recent_runs",
+            "first_run_notice_accepted",
+            "auto_component_update_check",
         ];
 
         let conn = self.lock_conn()?;
@@ -1197,7 +1339,7 @@ impl LocalStore {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare_cached(
             "SELECT j.id, j.kind, j.status, j.stage, j.error_code, j.error_detail,
-                    j.created_at, j.finished_at, p.source_video_id
+                    j.created_at, j.finished_at, p.source_video_id, j.progress_json
              FROM jobs j
              LEFT JOIN projects p ON p.id = j.project_id
              ORDER BY j.created_at DESC
@@ -1211,6 +1353,9 @@ impl LocalStore {
                 None
             };
             let raw_err: Option<String> = r.get(5)?;
+            let raw_progress: Option<String> = r.get(9)?;
+            let (output_width, output_height) =
+                parse_job_output_dimensions(raw_progress.as_deref());
             Ok(SafeJobSummary {
                 id: r.get(0)?,
                 kind: r.get(1)?,
@@ -1218,6 +1363,8 @@ impl LocalStore {
                 stage: r.get(3)?,
                 error_code: r.get(4)?,
                 video_id: valid_vid,
+                output_width,
+                output_height,
                 created_at: r.get::<_, i64>(6)? as u64,
                 finished_at: r.get::<_, Option<i64>>(7)?.map(|v| v as u64),
                 error_detail_redacted: raw_err.map(|e| crate::security::redact_sensitive_text(&e)),
@@ -1967,6 +2114,44 @@ impl<'a> ArtifactRepo<'a> {
         }
     }
 
+    pub fn get_latest_by_project_and_kind(
+        &self,
+        project_id: &str,
+        kind: &str,
+    ) -> Result<Option<ArtifactRecord>, StoreError> {
+        let conn = self.store.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, project_id, kind, cache_key, path, size_bytes, sha256, created_at, last_used_at, pinned
+             FROM artifacts
+             WHERE project_id = ?1 AND kind = ?2
+             ORDER BY last_used_at DESC, created_at DESC
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map(params![project_id, kind], |r| {
+            let sz: i64 = r.get::<_, Option<i64>>(5)?.unwrap_or(0);
+            let created: i64 = r.get(7)?;
+            let used: i64 = r.get::<_, Option<i64>>(8)?.unwrap_or(created);
+            let pinned: i64 = r.get(9)?;
+            Ok(ArtifactRecord {
+                id: r.get(0)?,
+                project_id: r.get(1)?,
+                kind: r.get(2)?,
+                cache_key: r.get(3)?,
+                path: r.get(4)?,
+                size_bytes: sz.max(0) as f64,
+                sha256: r.get(6)?,
+                created_at: created.max(0) as f64,
+                last_used_at: used.max(0) as f64,
+                pinned: pinned != 0,
+            })
+        })?;
+        match rows.next() {
+            Some(Ok(a)) => Ok(Some(a)),
+            Some(Err(e)) => Err(StoreError::from(e)),
+            None => Ok(None),
+        }
+    }
+
     /// Removes artifact rows for `project_id` and returns relative file paths that are safe
     /// to delete from disk (i.e. not still referenced by any other project's composition).
     pub fn delete_for_project_and_collect_unreferenced_paths(
@@ -2054,6 +2239,181 @@ impl LocalStore {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0),
         })
+    }
+
+    fn get_u64_setting(&self, key: &str) -> Result<u64, StoreError> {
+        Ok(self
+            .get_setting(key)?
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0))
+    }
+
+    fn add_u64_setting(&self, key: &str, delta: i64) -> Result<u64, StoreError> {
+        let cur = self.get_u64_setting(key)?;
+        let next = if delta >= 0 {
+            cur.saturating_add(delta as u64)
+        } else {
+            cur.saturating_sub(delta.unsigned_abs())
+        };
+        self.set_setting(key, &next.to_string())?;
+        Ok(next)
+    }
+
+    /// Records a local caption transcription run's quality/performance metrics (no text, no network).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_caption_run_metric(
+        &self,
+        project_id: &str,
+        run_id: &str,
+        model: &str,
+        rtf: f64,
+        dtw_ratio: f64,
+        words_total: u64,
+        timing_mix: CaptionTimingMix,
+    ) -> Result<CaptionRunMetric, StoreError> {
+        let metric = CaptionRunMetric {
+            run_id: run_id.to_string(),
+            model: model.to_string(),
+            rtf: if rtf.is_finite() { rtf } else { 0.0 },
+            dtw_ratio: if dtw_ratio.is_finite() {
+                dtw_ratio
+            } else {
+                0.0
+            },
+            words_total,
+            words_edited: 0,
+            words_deleted: 0,
+            words_inserted: 0,
+            timing_nudges: 0,
+            timing_mix: timing_mix.clone(),
+            ts: unix_now_secs(),
+        };
+
+        self.add_u64_setting("caption_runs_count", 1)?;
+        self.add_u64_setting("caption_words_total", words_total as i64)?;
+        self.add_u64_setting("caption_dtw_words", timing_mix.dtw as i64)?;
+        self.add_u64_setting("caption_interpolated_words", timing_mix.interpolated as i64)?;
+        self.add_u64_setting("caption_segment_words", timing_mix.segment as i64)?;
+
+        self.set_setting("caption_last_model", model)?;
+        self.set_setting("caption_last_rtf", &format!("{:.3}", metric.rtf))?;
+        self.set_setting(
+            "caption_last_dtw_ratio",
+            &format!("{:.3}", metric.dtw_ratio),
+        )?;
+        self.set_setting(
+            "caption_last_timing_mix",
+            &format!(
+                "dtw={},interpolated={},segment={}",
+                timing_mix.dtw, timing_mix.interpolated, timing_mix.segment
+            ),
+        )?;
+
+        // Map project_id -> active run_id in non-allowlisted setting so edit diffs stay idempotent across saves
+        let proj_key = format!("caption_active_run:{}", project_id);
+        self.set_setting(&proj_key, run_id)?;
+        let edit_snap_key = format!("caption_run_edit_snap:{}", run_id);
+        self.set_setting(
+            &edit_snap_key,
+            &serde_json::to_string(&CaptionEditCounts::default()).unwrap_or_default(),
+        )?;
+
+        let mut runs: Vec<CaptionRunMetric> = self
+            .get_setting("caption_recent_runs")?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        runs.retain(|r| r.run_id != run_id);
+        runs.insert(0, metric.clone());
+        runs.truncate(10);
+        if let Ok(json) = serde_json::to_string(&runs) {
+            self.set_setting("caption_recent_runs", &json)?;
+        }
+
+        Ok(metric)
+    }
+
+    /// Idempotently updates user caption edit counts for `project_id`'s latest run and aggregate counters.
+    pub fn update_caption_run_edits(
+        &self,
+        project_id: &str,
+        counts: CaptionEditCounts,
+    ) -> Result<(), StoreError> {
+        let proj_key = format!("caption_active_run:{}", project_id);
+        let Some(run_id) = self.get_setting(&proj_key)? else {
+            return Ok(());
+        };
+        let snap_key = format!("caption_run_edit_snap:{}", run_id);
+        let prev: CaptionEditCounts = self
+            .get_setting(&snap_key)?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        if prev == counts {
+            return Ok(());
+        }
+
+        let d_edited = counts.words_edited as i64 - prev.words_edited as i64;
+        let d_deleted = counts.words_deleted as i64 - prev.words_deleted as i64;
+        let d_inserted = counts.words_inserted as i64 - prev.words_inserted as i64;
+        let d_nudges = counts.timing_nudges as i64 - prev.timing_nudges as i64;
+
+        self.add_u64_setting("caption_words_edited", d_edited)?;
+        self.add_u64_setting("caption_words_deleted", d_deleted)?;
+        self.add_u64_setting("caption_words_inserted", d_inserted)?;
+        self.add_u64_setting("caption_timing_nudges", d_nudges)?;
+        self.set_setting(
+            &snap_key,
+            &serde_json::to_string(&counts).unwrap_or_default(),
+        )?;
+
+        let mut runs: Vec<CaptionRunMetric> = self
+            .get_setting("caption_recent_runs")?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        if let Some(entry) = runs.iter_mut().find(|r| r.run_id == run_id) {
+            entry.words_edited = counts.words_edited;
+            entry.words_deleted = counts.words_deleted;
+            entry.words_inserted = counts.words_inserted;
+            entry.timing_nudges = counts.timing_nudges;
+            if let Ok(json) = serde_json::to_string(&runs) {
+                self.set_setting("caption_recent_runs", &json)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads caption-quality aggregate summary from allowlisted settings map (for Diagnostik).
+    pub fn caption_summary_from_safe_settings(
+        safe_settings: &std::collections::BTreeMap<String, String>,
+    ) -> CaptionQualitySummary {
+        let parse_u64 = |k: &str| {
+            safe_settings
+                .get(k)
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        let parse_f64 = |k: &str| safe_settings.get(k).and_then(|v| v.parse::<f64>().ok());
+        let recent_runs = safe_settings
+            .get("caption_recent_runs")
+            .and_then(|raw| serde_json::from_str::<Vec<CaptionRunMetric>>(raw).ok())
+            .unwrap_or_default();
+
+        CaptionQualitySummary {
+            runs_count: parse_u64("caption_runs_count"),
+            words_total: parse_u64("caption_words_total"),
+            words_edited: parse_u64("caption_words_edited"),
+            words_deleted: parse_u64("caption_words_deleted"),
+            words_inserted: parse_u64("caption_words_inserted"),
+            timing_nudges: parse_u64("caption_timing_nudges"),
+            timing_mix: CaptionTimingMix {
+                dtw: parse_u64("caption_dtw_words"),
+                interpolated: parse_u64("caption_interpolated_words"),
+                segment: parse_u64("caption_segment_words"),
+            },
+            last_model: safe_settings.get("caption_last_model").cloned(),
+            last_rtf: parse_f64("caption_last_rtf"),
+            last_dtw_ratio: parse_f64("caption_last_dtw_ratio"),
+            recent_runs,
+        }
     }
 }
 
@@ -2298,6 +2658,38 @@ ALTER TABLE jobs_v6 RENAME TO jobs;
 CREATE INDEX IF NOT EXISTS idx_jobs_project ON jobs(project_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at DESC);
 ";
+
+/// V7: Track component resolution provenance (`bundled` | `downloaded` | `custom`) in `components`.
+const MIGRATION_V7: &str = "
+ALTER TABLE components
+    ADD COLUMN source TEXT NOT NULL DEFAULT 'downloaded'
+    CHECK (source IN ('bundled', 'downloaded', 'custom'));
+";
+
+fn parse_job_output_dimensions(progress_json: Option<&str>) -> (Option<u32>, Option<u32>) {
+    let Some(raw) = progress_json else {
+        return (None, None);
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return (None, None);
+    };
+    let detail = &val["detail"];
+    let parse_dim = |primary: &str, alt: &str| -> Option<u32> {
+        detail
+            .get(primary)
+            .or_else(|| detail.get(alt))
+            .and_then(|v| {
+                v.as_u64()
+                    .map(|n| n as u32)
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<u32>().ok()))
+            })
+            .filter(|n| *n > 0)
+    };
+    (
+        parse_dim("outputWidth", "width"),
+        parse_dim("outputHeight", "height"),
+    )
+}
 
 // ── Tests ───────────────────────────────────────────────────────────────
 
@@ -3066,7 +3458,7 @@ mod tests {
         let ws_dir = TempDir::new().unwrap();
         let ws_root = ws_dir.path();
         fs::create_dir_all(ws_root.join("projects")).unwrap();
-        let store = LocalStore::open(&ws_root.join("clipper.db")).unwrap();
+        let store = LocalStore::open(&ws_root.join("klypwise.db")).unwrap();
         let repo = ProjectRepo::new(&store);
 
         let mut created_ids = Vec::new();
@@ -3202,5 +3594,162 @@ mod tests {
             safe.get("preview_last_fallback_reason").map(String::as_str),
             Some("bridge_timeout")
         );
+    }
+
+    #[test]
+    fn test_caption_quality_metrics_record_edits_and_allowlist() {
+        let (_dir, path) = temp_db();
+        let store = LocalStore::open(&path).unwrap();
+
+        let run = store
+            .record_caption_run_metric(
+                "proj-1",
+                "cap-job-1",
+                "small-q5_1",
+                0.58,
+                0.98,
+                40,
+                CaptionTimingMix {
+                    dtw: 39,
+                    interpolated: 1,
+                    segment: 0,
+                },
+            )
+            .unwrap();
+        assert_eq!(run.words_total, 40);
+
+        // Save edits twice: idempotent delta tracking avoids double-counting on autosave
+        store
+            .update_caption_run_edits(
+                "proj-1",
+                CaptionEditCounts {
+                    words_edited: 3,
+                    words_deleted: 1,
+                    words_inserted: 2,
+                    timing_nudges: 4,
+                },
+            )
+            .unwrap();
+        store
+            .update_caption_run_edits(
+                "proj-1",
+                CaptionEditCounts {
+                    words_edited: 3,
+                    words_deleted: 1,
+                    words_inserted: 2,
+                    timing_nudges: 4,
+                },
+            )
+            .unwrap();
+
+        let safe = store.export_safe_settings_allowlist().unwrap();
+        assert!(!safe.contains_key("caption_active_run:proj-1"));
+        assert!(!safe.contains_key("caption_run_edit_snap:cap-job-1"));
+
+        let summary = LocalStore::caption_summary_from_safe_settings(&safe);
+        assert_eq!(summary.runs_count, 1);
+        assert_eq!(summary.words_total, 40);
+        assert_eq!(summary.words_edited, 3);
+        assert_eq!(summary.words_deleted, 1);
+        assert_eq!(summary.words_inserted, 2);
+        assert_eq!(summary.timing_nudges, 4);
+        assert_eq!(summary.timing_mix.dtw, 39);
+        assert_eq!(summary.timing_mix.interpolated, 1);
+        assert_eq!(summary.last_model.as_deref(), Some("small-q5_1"));
+        // edit_rate = (3 + 1 + 2) / 40 = 0.15
+        assert!((summary.edit_rate() - 0.15).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_recent_job_summaries_extract_export_dimensions() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = LocalStore::open(&tmp.path().join("klypwise.db")).unwrap();
+        let parsed = crate::url_intake::parse_youtube_url("https://youtu.be/dQw4w9WgXcQ").unwrap();
+        let info = crate::probe::ProbeInfo {
+            id: "dQw4w9WgXcQ".to_string(),
+            title: "Dim Test".to_string(),
+            channel: "Ch".to_string(),
+            duration_seconds: 120,
+            live_status: Some("not_live".to_string()),
+            availability: Some("public".to_string()),
+            playable_in_embed: true,
+            was_live: false,
+            is_live: false,
+            estimated_bytes_per_second: Some(150_000.0),
+            has_avc1_1080p: true,
+            preview_mode: crate::probe::PreviewMode::Embed,
+        };
+        let proj = ProjectRepo::new(&store)
+            .create_from_probe(&parsed, &info)
+            .unwrap();
+        let job = JobRepo::new(&store)
+            .create_queued(&proj.id, "export", "finalize", Some("idem-dim-1"))
+            .unwrap();
+        let progress_json = serde_json::json!({
+            "detail": {
+                "outputWidth": "1080",
+                "outputHeight": "1920",
+                "fileSizeBytes": "2048000"
+            }
+        })
+        .to_string();
+        JobRepo::new(&store)
+            .mark_succeeded(&job.id, "finalize", &progress_json)
+            .unwrap();
+
+        let summaries = store.list_recent_job_summaries(10, true).unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].output_width, Some(1080));
+        assert_eq!(summaries[0].output_height, Some(1920));
+
+        let (w, h) = parse_job_output_dimensions(Some(&progress_json));
+        assert_eq!((w, h), (Some(1080), Some(1920)));
+    }
+
+    #[test]
+    fn test_v6_to_v7_forward_migration_adds_source_column() {
+        let (_dir, path) = temp_db();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATION_V1).unwrap();
+            conn.execute_batch(MIGRATION_V2).unwrap();
+            conn.execute_batch(MIGRATION_V3).unwrap();
+            conn.execute_batch(MIGRATION_V4).unwrap();
+            conn.execute_batch(MIGRATION_V5).unwrap();
+            conn.execute_batch(MIGRATION_V6).unwrap();
+            conn.pragma_update(None, "user_version", 6).unwrap();
+            conn.execute(
+                "INSERT INTO components (component, version, kind, install_rel_path, status, is_current, is_previous, manifest_sequence, files_json, installed_at, updated_at)
+                 VALUES ('qjs', 'v0.18.0', 'bin', 'bin/qjs/v0.18.0', 'installed', 1, 0, 1, '[]', 1000, 1000)",
+                [],
+            )
+            .unwrap();
+        }
+        let store = LocalStore::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        let row = store
+            .get_current_component("qjs")
+            .unwrap()
+            .expect("qjs row");
+        assert_eq!(row.source, "downloaded");
+
+        store
+            .set_component_installed_current_with_source(
+                "yt-dlp",
+                "2026.10.26",
+                "bin",
+                "resources/components/yt-dlp/2026.10.26",
+                0,
+                "[]",
+                None,
+                1001,
+                "bundled",
+            )
+            .unwrap();
+        let bundled_row = store
+            .get_current_component("yt-dlp")
+            .unwrap()
+            .expect("yt-dlp row");
+        assert_eq!(bundled_row.source, "bundled");
     }
 }

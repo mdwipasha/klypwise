@@ -79,7 +79,8 @@ export const commands = {
     }
   },
   /**
-   * Repairs a missing or quarantined component by re-downloading & verifying from the manifest.
+   * Repairs a missing or quarantined component, preferring the offline bundled seed before falling back
+   * to re-downloading from the cached signed manifest.
    */
   async repairComponent(
     component: string,
@@ -87,6 +88,20 @@ export const commands = {
   ): Promise<Result<VerifyRepairOutcome, AppCommandError>> {
     try {
       return { status: 'ok', data: await TAURI_INVOKE('repair_component', { component, version }) };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Switches a downloaded component back to its bundled seed tier inside `<install_dir>/resources`.
+   */
+  async rollbackComponentToBundled(component: string): Promise<Result<string, AppCommandError>> {
+    try {
+      return {
+        status: 'ok',
+        data: await TAURI_INVOKE('rollback_component_to_bundled', { component }),
+      };
     } catch (e) {
       if (e instanceof Error) throw e;
       else return { status: 'error', error: e as any };
@@ -158,11 +173,33 @@ export const commands = {
     }
   },
   /**
-   * Persists non-sensitive settings updates (language, speech model preference, banner dismissal).
+   * Persists non-sensitive settings updates (language, speech model preference, banner dismissal, notice acceptance).
    */
   async updateSettings(patch: SettingsPatch): Promise<Result<SettingsOverview, AppCommandError>> {
     try {
       return { status: 'ok', data: await TAURI_INVOKE('update_settings', { patch }) };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Returns application metadata, build ID, component versions, FFmpeg LGPLv3 source info, and bundled third-party notices.
+   */
+  async getAboutInfo(): Promise<Result<AboutInfo, AppCommandError>> {
+    try {
+      return { status: 'ok', data: await TAURI_INVOKE('get_about_info') };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Opens the configured public Beta Guide URL in the system default browser.
+   */
+  async openBetaGuide(): Promise<Result<null, AppCommandError>> {
+    try {
+      return { status: 'ok', data: await TAURI_INVOKE('open_beta_guide') };
     } catch (e) {
       if (e instanceof Error) throw e;
       else return { status: 'error', error: e as any };
@@ -519,6 +556,152 @@ export const commands = {
       else return { status: 'error', error: e as any };
     }
   },
+  /**
+   * Starts an export job for `project_id`. Returns the `JobRecord` synchronously;
+   * the render runs in a background task emitting `JobEventPayload` events.
+   */
+  async startExportJob(
+    projectId: string,
+    outputDir: string | null
+  ): Promise<Result<JobRecord, AppCommandError>> {
+    try {
+      return {
+        status: 'ok',
+        data: await TAURI_INVOKE('start_export_job', { projectId, outputDir }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Retries a failed/cancelled/interrupted export job.
+   */
+  async retryExportJob(jobId: string): Promise<Result<JobRecord, AppCommandError>> {
+    try {
+      return { status: 'ok', data: await TAURI_INVOKE('retry_export_job', { jobId }) };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Opens the export output folder in Windows Explorer.
+   * Restricted to the configured output directory only (AGENTS.md §7: validated input).
+   */
+  async openExportFolder(folderPath: string): Promise<Result<null, AppCommandError>> {
+    try {
+      return { status: 'ok', data: await TAURI_INVOKE('open_export_folder', { folderPath }) };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Opens the exported file in the user's default video player.
+   * Restricted to files inside the configured export output directory (AGENTS.md §7).
+   */
+  async playExportedFile(filePath: string): Promise<Result<null, AppCommandError>> {
+    try {
+      return { status: 'ok', data: await TAURI_INVOKE('play_exported_file', { filePath }) };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Returns the default export output directory path.
+   */
+  async getExportOutputDir(): Promise<Result<string, AppCommandError>> {
+    try {
+      return { status: 'ok', data: await TAURI_INVOKE('get_export_output_dir') };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Lists export jobs for a project (filtered by kind = "export").
+   */
+  async listExportJobs(projectId: string): Promise<Result<JobRecord[], AppCommandError>> {
+    try {
+      return { status: 'ok', data: await TAURI_INVOKE('list_export_jobs', { projectId }) };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Estimates pre-start caption transcription ETA range for the saved composition's timeline.
+   */
+  async estimateCaptionsEta(
+    projectId: string,
+    clipDurationSecs: number | null
+  ): Promise<Result<CaptionsEtaPreview, AppCommandError>> {
+    try {
+      return {
+        status: 'ok',
+        data: await TAURI_INVOKE('estimate_captions_eta', { projectId, clipDurationSecs }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Starts (or idempotently reuses) the local whisper.cpp captions pipeline job for `project_id`.
+   */
+  async startCaptionsJob(
+    projectId: string,
+    language: string | null
+  ): Promise<Result<JobRecord, AppCommandError>> {
+    try {
+      return {
+        status: 'ok',
+        data: await TAURI_INVOKE('start_captions_job', { projectId, language }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Loads the latest cached `SourceTranscript` (SOURCE-timeline words + coverage) for `project_id`.
+   */
+  async getProjectTranscript(
+    projectId: string
+  ): Promise<Result<SourceTranscript | null, AppCommandError>> {
+    try {
+      return { status: 'ok', data: await TAURI_INVOKE('get_project_transcript', { projectId }) };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Renders a 5-second accurate preview MP4 using the real `render.rs` + FFmpeg + `ass` pipeline
+   * ("Pratinjau akurat" in CaptionPanel) so users can inspect exact libass typography, safe zones,
+   * and DTW/phrase animation parity before running a full export.
+   */
+  async previewCaptionsClip(
+    projectId: string,
+    compositionJson: string,
+    startOutputMs: number | null
+  ): Promise<Result<PreviewCaptionsClipOutcome, AppCommandError>> {
+    try {
+      return {
+        status: 'ok',
+        data: await TAURI_INVOKE('preview_captions_clip', {
+          projectId,
+          compositionJson,
+          startOutputMs,
+        }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
 };
 
 /** user-defined events **/
@@ -539,6 +722,28 @@ export const events = __makeEvents__<{
 
 /** user-defined types **/
 
+export type AboutComponentItem = {
+  component: string;
+  kind: string;
+  version: string | null;
+  status: string;
+  active_source: string;
+};
+export type AboutInfo = {
+  app_name: string;
+  version: string;
+  build_id: string;
+  platform: string;
+  data_root_redacted: string;
+  is_default_data_root: boolean;
+  beta_guide_url: string;
+  manifest_url: string;
+  ffmpeg_source_info: string;
+  ffmpeg_override_active: boolean;
+  ffmpeg_override_path_redacted: string | null;
+  third_party_notices: string;
+  components: AboutComponentItem[];
+};
 export type AppCommandError = {
   code: string;
   message_key: string;
@@ -570,6 +775,17 @@ export type CapabilityReportView = {
   ffmpeg: FfmpegCapabilities | null;
 };
 export type CapabilityStatus = 'pass' | 'warn' | 'fail';
+export type CaptionsEtaPreview = {
+  clipAudioSeconds: number;
+  modelId: string;
+  seconds: number;
+  lowSeconds: number;
+  highSeconds: number;
+  confidence: EtaConfidence;
+  source: EtaSource;
+  downgradeSuggested: boolean;
+  suggestedLighterModel: string | null;
+};
 export type ComponentActionOutcome = {
   ok: boolean;
   component: string;
@@ -615,6 +831,8 @@ export type ComponentStateSummary = {
   kind: string;
   current_version: string | null;
   previous_version: string | null;
+  bundled_version: string | null;
+  can_rollback_to_bundled: boolean;
   active_source: string;
   active_path: string | null;
   versions: ComponentVersionView[];
@@ -624,6 +842,7 @@ export type ComponentVersionView = {
   version: string;
   kind: string;
   status: string;
+  source: string;
   is_current: boolean;
   is_previous: boolean;
   manifest_sequence: number;
@@ -638,6 +857,7 @@ export type ComponentsOverview = {
   manifest_url_config: ManifestUrlConfig;
   disk_space: DiskSpaceStatus;
   speech_model: SpeechModelState;
+  auto_update_check_enabled: boolean;
 };
 export type CrashRecord = {
   timestamp: number;
@@ -727,6 +947,8 @@ export type ErrorEventRow = {
   app_version: string;
   component_versions_json: string;
 };
+export type EtaConfidence = 'low' | 'medium' | 'high';
+export type EtaSource = 'prior_range' | 'calibrated_stats';
 export type FfmpegCapabilities = {
   ffmpeg_version: string;
   ffprobe_version: string;
@@ -835,6 +1057,13 @@ export type ManifestOverview = {
   components: ManifestComponentItem[];
 };
 export type ManifestUrlConfig = { url: string; sig_url: string; can_override_in_ui: boolean };
+export type PreviewCaptionsClipOutcome = {
+  relPath: string;
+  absPath: string;
+  startMs: number;
+  durationMs: number;
+  encoderUsed: string;
+};
 /**
  * Preview bridge configuration and range limits exposed to the frontend.
  */
@@ -971,6 +1200,7 @@ export type SettingsOverview = {
   data_root_redacted: string;
   is_default_data_root: boolean;
   is_onedrive: boolean;
+  first_run_notice_accepted: boolean;
 };
 export type SettingsPatch = {
   language: string | null;
@@ -980,6 +1210,30 @@ export type SettingsPatch = {
    */
   speech_model_selection: string | null;
   dismiss_speech_downgrade: boolean | null;
+  first_run_notice_accepted: boolean | null;
+};
+export type SourceTranscript = {
+  schemaVersion: number;
+  projectId: string;
+  sourceId: string;
+  model: string;
+  language: string;
+  dtwPreset: string | null;
+  cacheKey: string;
+  /**
+   * Merged inclusive-like `[start_ms, end_ms]` ranges covered cleanly in SOURCE time.
+   */
+  coverage: [number, number][];
+  words: SourceTranscriptWord[];
+  diagnostics: TranscriptDiagnostics;
+  createdAt: number;
+};
+export type SourceTranscriptWord = {
+  id: string;
+  t0: number;
+  t1: number;
+  text: string;
+  timingSource: string;
 };
 export type SpeechModel = 'tiny' | 'base' | 'small-q5_1' | 'small' | 'medium';
 export type SpeechModelOptionInfo = {
@@ -1015,6 +1269,16 @@ export type ThumbnailProgressEvent = {
   eta_seconds: number | null;
   done_secs: number;
   total_secs: number;
+};
+export type TranscriptDiagnostics = {
+  totalTextTokens: number;
+  dtwValidTokens: number;
+  dtwRatio: number;
+  dtwSelfCheckPassed: boolean;
+  blocklistRemoved: number;
+  loopsCollapsed: number;
+  measuredRtf: number;
+  downgradeSuggested: boolean;
 };
 export type VerifyRepairOutcome = {
   component: string;

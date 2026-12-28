@@ -1,4 +1,4 @@
-# Clipper Helper (working title)
+# Klypwise
 
 A Windows desktop app that turns a YouTube livestream VOD into a campaign-ready vertical (9:16) clip in minutes.
 
@@ -8,7 +8,7 @@ Built for clippers who take part in clipping campaigns (Motionklip-style program
 
 ## Status
 
-**M1.0–M1.5 implemented** (branch `m1.5`): component system, YouTube probe, embed preview, range picker, generate pipeline (download + proxy + initial composition), and editor v1 (trim with handles, 9:16 fill crop, undo/redo, autosave, filmstrip). This folder is the source of truth for product, architecture, data and security. When code and docs disagree, fix one of them **in the same PR**.
+**M2.0 Design System Implementation completed on branch `m2-0`** (stacked merge order into `main`: `m1.7` [`46805284592`] → `m1.6` [`46829733612`] → `m1.8` [`46862957733`] → `beta0` [`47082603501`] → `m1.9` [`47748321464`] → `rebrand` [`49457777034`] → `m2-0`): establishes `--kw-*` dark/reserved-light CSS tokens (`src/styles/tokens.css`), Tailwind 3.4 theme mapping with no-raw-hex enforcement, bundled OFL `Inter` + `JetBrains Mono` `.woff2` fonts (`SHA256SUMS.txt`, zero external network requests), exact-pinned `lucide-react@1.91.0`, full `apps/desktop/src/ui/` primitive library, collapsible `216px`/`56px` `Sidebar` + `AppShell`, central `CommandRegistry` with conflict detection & `Ctrl K` `CommandPalette` (with `EditorView` shortcuts migrated), DEV-only lazy `GalleryView`, WCAG contrast + Testing Library keyboard/focus tests, and Playwright screenshot baselines (`@playwright/test@1.66.0`). Builds on **M1.9 Bundled Self-Contained Installer (`0.1.0-beta.1`)** (`249.64 MiB` installer / `390.85 MiB` footprint without `ggml-base.bin`). **Next: M2.1 (Beranda & Pilih rentang screen redesign).** When code and docs disagree, fix one of them **in the same PR**.
 
 ## Getting started (Windows 10/11 x64)
 
@@ -35,10 +35,20 @@ cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml -p fake-sidecar
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
 
-# 5. Run typecheck and linting
+# 5. Run typecheck, linting, and Playwright UI Gallery screenshot tests (DEV mode with mocked IPC)
 pnpm run typecheck
 pnpm run lint
+pnpm --filter @klypwise/desktop test:e2e
 ```
+
+### UI Design System & Component Gallery (Development Only)
+- **Tokens & Primitives:** CSS variables live in [apps/desktop/src/styles/tokens.css](apps/desktop/src/styles/tokens.css), mapped to `kw-*` Tailwind utilities in `apps/desktop/tailwind.config.js`. Raw hex colors are blocked by ESLint in `src/{ui,shell,commands}`. All UI text uses `@klypwise/i18n` keys (`id` default, `en` fallback) enforced by `editorI18nLint.test.ts`.
+- **Fonts:** Bundled `Inter` (400/500/600) and `JetBrains Mono` (400/500) `.woff2` files live in `apps/desktop/src/assets/fonts/` (OFL 1.1; checksums in `SHA256SUMS.txt`). Built `dist/` is tested to make zero external `http(s)` requests.
+- **Component Gallery:** Run `pnpm tauri dev` (or `pnpm --filter @klypwise/desktop dev`) and click **Galeri UI (DEV)** in the sidebar (or press `Ctrl K` → `Buka Galeri UI (DEV)`). The route is lazy-loaded only when `import.meta.env.DEV` is true and excluded from production builds (`tools/security-guard.test.ts`).
+- **Visual Baselines (Playwright):** Run `pnpm --filter @klypwise/desktop test:e2e` (uses mocked `window.__TAURI_INTERNALS__`, `1280×800`, `reducedMotion: 'reduce'`, and documented `maxDiffPixelRatio: 0.02` on `windows-latest` to absorb DirectWrite anti-aliasing variance). Regenerate snapshots after intentional visual changes with `pnpm --filter @klypwise/desktop test:e2e -- --update-snapshots`.
+- **M2.0 Dependency Additions:**
+  - `lucide-react@1.91.0` (ISC license, exact-pinned dependency in `apps/desktop`): tree-shaken 1.5 px stroke icon set required by `docs/DESIGN.md §5`.
+  - `@playwright/test@1.66.0` (Apache-2.0, exact-pinned `devDependency` in `apps/desktop`): Chromium screenshot & offline-request verification against the DEV component gallery (`docs/DESIGN.md §12`).
 
 ### Debug Dev Panel (Development Only)
 When running in development mode (`pnpm tauri dev`), the app renders an internal collapsible debug panel showcasing:
@@ -50,13 +60,20 @@ When running in development mode (`pnpm tauri dev`), the app renders an internal
 During beta/MVP, no telemetry or crash data is uploaded automatically over the network. To report an issue:
 1. Open the **Diagnostik** tab in the app (or click **Salin laporan** on the unexpected-exit banner if the app previously crashed).
 2. Type what you were doing in *"Apa yang sedang kamu lakukan?"* (optional) and verify the exact preview.
-3. Click **Salin laporan** (copies `≤ 100 KB` plain text/Markdown with a `CH-XXXX-XXXX` report ID) or **Simpan sebagai file .txt** (`≤ 1 MB`), and paste it to support.
+3. Click **Salin laporan** (copies `≤ 100 KB` plain text/Markdown with a `KW-XXXX-XXXX` report ID) or **Simpan sebagai file .txt** (`≤ 1 MB`), and paste it to support.
 - **Privacy & redaction:** Windows usernames/profile paths, emails, JWT/Bearer tokens, secrets/API keys, URL query strings/fragments, IP addresses, machine GUIDs/serials, and license keys are scrubbed across rotating log files (`<DataRoot>/logs/`, max 7 days / 20 MB), `error_events` (max 30 days / 500 rows), crash records, and the exported report. Video/audio content, transcripts, and full URLs are never included.
 
 ### Dependency Policy
-- **Exact pins & lockfiles:** Dependencies in `package.json` and `Cargo.toml` are pinned to exact versions with `pnpm-lock.yaml` and `Cargo.lock` committed. Every new dependency requires a short PR justification and permissive licensing (`MIT`/`Apache-2.0`/`BSD`/`ISC`, never GPL sidecars without a recorded decision per `ARCHITECTURE §15`).
-- **Manual-only core upgrades:** `tauri`, `tauri-*`, `@tauri-apps/*`, `wry`, `tao`, `specta`, and `tauri-specta` are ignored by Dependabot and upgraded manually as a coordinated set so WebView2 behavior, IPC codegen, and Rust/JS Tauri parity remain intact.
+- **Exact pins & lockfiles:** Dependencies in `package.json` and `Cargo.toml` are pinned to exact versions with `pnpm-lock.yaml` and `Cargo.lock` committed (enforced by `tools/security-guard.test.ts`). Every new dependency requires a short PR justification and permissive licensing (`MIT`/`Apache-2.0`/`BSD`/`ISC`, never GPL sidecars without a recorded decision per `ARCHITECTURE §15`).
+- **Manual-only Tauri-family upgrades:** `tauri`, `tauri-*`, `@tauri-apps/*`, `wry`, `tao`, `specta`, and `tauri-specta` are ignored by Dependabot and **never bumped ad-hoc inside unrelated PRs**. Tauri-family upgrades are manual and must be done in a dedicated PR that bumps all Tauri JS + Rust packages together as a coordinated set, runs the full automated suite (format, lint, typecheck, Vitest + security guard, Rust fmt/clippy/debug+release tests, real-binary capability tests, release build + smoke test), and passes a manual desktop smoke test. CI enforces JS ↔ Rust `major.minor` parity as a hard gate while reporting upstream outdated Tauri packages non-failingly to the job summary and `tauri-outdated-report` artifact.
 - **Dependabot cadence:** `npm`, `cargo`, and `github-actions` run monthly, grouped, with `open-pull-requests-limit: 3`.
+
+## Release process (M1.9 / Beta 0 self-contained unsigned packaging)
+
+1. **Key ceremony (offline on maintainer PC, once per rotation):** run `node tools/src/keygen.js --out-dir <EXTERNAL_DIR>` to generate `manifest-active` and `manifest-next` keys outside the repo; set public keys cleanly per [docs/runbooks/release.md](docs/runbooks/release.md). Private keys never enter Git or GitHub Actions.
+2. **Bundled seed resources & optional manifest updates:** run `node tools/src/fetch-pinned-components.js --bundled-resources` (verified by pinned SHA-256) to populate git-ignored `apps/desktop/src-tauri/resources/{components,models,licenses}/` (default: `yt-dlp`, `qjs`, LGPL `ffmpeg`, `whisper-cli`, `ggml-small-q5_1.bin`; `ggml-base.bin` only on `--include-base-model`, Silero VAD omitted). Optional updates and FFmpeg source/LGPL mirrors use `klypwise-releases` per [docs/runbooks/hosting.md](docs/runbooks/hosting.md) (`build-beta-manifest.js`, `verify-manifest-urls.js`).
+3. **Draft bundled NSIS installer (`release.yml`):** trigger **Build Unsigned Beta Release (Bundled NSIS)** via `workflow_dispatch` (no secrets needed). It populates bundled seed resources, compiles the unsigned per-user NSIS installer with overlay `apps/desktop/src-tauri/tauri.bundled.conf.json` (`downloadBootstrapper` for WebView2), runs `tools/smoke-bundled-installer.ps1` (size budget check, silent install `/S`, bundled tree & `licenses/` check, silent uninstall), checks private-key scans, generates `SHA256SUMS.txt` alongside `tools/verify-installer.ps1`, and uploads everything to a **Draft** GitHub Release (`249.64 MiB` installer / `390.85 MiB` installed footprint without `base`; `+122.72 MiB` / `+141.09 MiB` with `ggml-base.bin`).
+4. **Verification:** run the acceptance steps in [docs/qa/BETA0_CHECKLIST.md](docs/qa/BETA0_CHECKLIST.md) (offline first launch in [tools/beta0-sandbox.wsb](tools/beta0-sandbox.wsb), online clip test in [tools/beta0-sandbox-online.wsb](tools/beta0-sandbox-online.wsb), plus host PC) and share [docs/qa/BETA_GUIDE_ID.md](docs/qa/BETA_GUIDE_ID.md) with testers.
 
 ## Read order
 
@@ -96,7 +113,7 @@ During beta/MVP, no telemetry or crash data is uploaded automatically over the n
 ## Target repo layout
 
 ```
-clipper-helper/
+klypwise/
 ├─ AGENTS.md
 ├─ README.md
 ├─ docs/

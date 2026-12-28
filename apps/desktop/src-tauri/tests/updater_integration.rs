@@ -6,15 +6,15 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use clipper_helper_desktop_lib::manifest::{
+use ed25519_dalek::{Signer, SigningKey};
+use klypwise_desktop_lib::manifest::{
     ComponentManifest, ComponentManifestEntry, ManifestPublicKey,
 };
-use clipper_helper_desktop_lib::net::NetError;
-use clipper_helper_desktop_lib::store::LocalStore;
-use clipper_helper_desktop_lib::updater::{
+use klypwise_desktop_lib::net::NetError;
+use klypwise_desktop_lib::store::LocalStore;
+use klypwise_desktop_lib::updater::{
     download_and_verify_component, fetch_and_verify_manifest, DownloadProgress,
 };
-use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
@@ -428,7 +428,7 @@ async fn test_disk_space_preflight_check() {
         component: "huge-comp".into(),
         version: "1.0.0".into(),
         platform: "windows-x86_64".into(),
-        url: "https://cdn.clipperhelper.com/huge.bin".into(),
+        url: "https://cdn.klypwise.com/huge.bin".into(),
         size_bytes: huge_bytes,
         sha256: "0000000000000000000000000000000000000000000000000000000000000000".into(),
         archive: "none".into(),
@@ -494,7 +494,7 @@ async fn test_fetch_and_verify_manifest_via_dev_server() {
     std::fs::write(temp_srv.path().join("manifest.json.sig"), &sig_bytes).expect("write sig");
 
     let temp_db_dir = TempDir::new().expect("db dir");
-    let db_path = temp_db_dir.path().join("clipper_test.db");
+    let db_path = temp_db_dir.path().join("klypwise_test.db");
     let store = LocalStore::open(&db_path).expect("open store");
 
     let extra_keys = vec![ManifestPublicKey {
@@ -549,17 +549,20 @@ async fn test_fetch_and_verify_manifest_via_dev_server() {
 
 #[tokio::test]
 async fn test_dev_panel_full_flow_sequence() {
-    use clipper_helper_desktop_lib::dev_commands::{
-        dev_start_fixture_server, dev_stop_fixture_server, DEV_EXTRA_KEYS,
+    use klypwise_desktop_lib::dev_commands::{
+        dev_stop_fixture_server, start_fixture_server_on_port, DEV_EXTRA_KEYS,
     };
 
     // Ensure server stopped initially
     let _ = dev_stop_fixture_server();
 
-    // 1. Start server
-    let start_res = dev_start_fixture_server().expect("start dev server");
+    // 1. Start server on ephemeral OS port (never fixed 8080) and read back bound URL
+    let start_res = start_fixture_server_on_port(0).expect("start dev server");
     assert_eq!(start_res.state, "running");
+    let bound_port = start_res.port.expect("ephemeral server port");
+    assert!(bound_port > 0, "ephemeral port must be non-zero");
     let server_url = start_res.url.expect("server url");
+    assert_eq!(server_url, format!("http://127.0.0.1:{}", bound_port));
 
     // Temp store for manifest sequence tracking
     let temp_db_dir = TempDir::new().expect("db dir");
@@ -580,11 +583,14 @@ async fn test_dev_panel_full_flow_sequence() {
     .expect("fetch and verify manifest must succeed");
 
     assert!(manifest.sequence >= 1);
-    let tiny_entry = manifest
+    let mut tiny_entry = manifest
         .components
         .iter()
         .find(|c| c.component == "ggml-tiny.bin")
-        .expect("ggml-tiny.bin must be present in dev fixtures");
+        .expect("ggml-tiny.bin must be present in dev fixtures")
+        .clone();
+    // Point artifact download URL at the actual ephemeral fixture server port
+    tiny_entry.url = format!("{}/models/ggml-tiny.bin", server_url);
 
     // 3. Download ggml-tiny.bin with progress
     let temp_dest = TempDir::new().expect("dest dir");
@@ -593,7 +599,7 @@ async fn test_dev_panel_full_flow_sequence() {
     let p_clone = progress_events.clone();
 
     download_and_verify_component(
-        tiny_entry,
+        &tiny_entry,
         &dest_file,
         move |p| {
             p_clone.lock().unwrap().push(p);

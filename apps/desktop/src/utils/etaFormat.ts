@@ -1,4 +1,4 @@
-import { SupportedLocale, t } from '@clipper-helper/i18n';
+import { SupportedLocale, t } from '@klypwise/i18n';
 import type { JobEventEta, JobEventRate } from '../ipc/bindings';
 
 function formatDecimalLocale(value: number, decimals: number, locale: SupportedLocale): string {
@@ -97,6 +97,16 @@ function formatCompactDurationRange(
     highRoundedSeconds,
     locale
   )}`;
+}
+
+export function formatDurationRangeSeconds(
+  lowSeconds: number,
+  highSeconds: number,
+  locale: SupportedLocale
+): string {
+  const lowR = roundDisplaySeconds(Math.max(1, lowSeconds));
+  const highR = Math.max(lowR + 1, roundDisplaySeconds(Math.max(lowSeconds, highSeconds)));
+  return formatCompactDurationRange(lowR, highR, locale);
 }
 
 /**

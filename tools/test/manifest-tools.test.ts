@@ -1,7 +1,15 @@
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startDevServer } from '../src/dev-server.js';
+import { assertPathOutsideRepo, generateProductionKeyPairs } from '../src/keygen.js';
+import { buildBetaManifestBundle } from '../src/build-beta-manifest.js';
+import {
+  buildUpstreamPinnedManifestView,
+  verifyManifestEntries,
+} from '../src/verify-manifest-urls.js';
 import {
   buildManifest,
   computeSha256,
@@ -150,5 +158,205 @@ describe('Manifest Signer & Dev Server Tools', () => {
     expect(decoded.map((e) => e.name)).toEqual(['ffmpeg.exe', 'ffprobe.exe']);
     expect(decoded[0]!.data.toString('utf8')).toBe('MZ_fake_ffmpeg_binary_content_123456');
     expect(decoded[1]!.data.toString('utf8')).toBe('MZ_fake_ffprobe_binary_content_987654');
+  });
+
+  it('keygen rejects paths inside the repo and writes manifest-active + manifest-next externally without logging secrets', () => {
+    const insideRepoPath = path.resolve(__dirname, '../target/illegal-key-dir');
+    expect(() => assertPathOutsideRepo(insideRepoPath)).toThrow(/inside repository root/i);
+
+    // Pick a parent directory guaranteed outside the repository root even if TEMP points inside target/
+    const repoRoot = path.resolve(__dirname, '../..');
+    const candidateBase = os.tmpdir().toLowerCase().startsWith(repoRoot.toLowerCase())
+      ? os.homedir()
+      : os.tmpdir();
+    const externalDir = fs.mkdtempSync(path.join(candidateBase, 'klypwise-keygen-test-'));
+    try {
+      const generated = generateProductionKeyPairs({ outDir: externalDir });
+      expect(generated.map((g) => g.kid)).toEqual(['manifest-active', 'manifest-next']);
+      for (const item of generated) {
+        expect(item.publicKeyHex).toMatch(/^[a-f0-9]{64}$/);
+        expect(fs.existsSync(item.privPath)).toBe(true);
+        expect(fs.existsSync(item.pubPath)).toBe(true);
+      }
+
+      // Run CLI mode on a fresh external dir and verify stdout prints ONLY public keys, never private hex
+      const cliOutDir = fs.mkdtempSync(path.join(candidateBase, 'klypwise-keygen-cli-'));
+      try {
+        const keygenScript = path.resolve(__dirname, '../src/keygen.js');
+        const stdout = execFileSync(process.execPath, [keygenScript, '--out-dir', cliOutDir], {
+          encoding: 'utf8',
+        });
+        expect(stdout).toContain('manifest-active');
+        expect(stdout).toContain('manifest-next');
+        const activePriv = fs
+          .readFileSync(path.join(cliOutDir, 'manifest-active.priv.hex'), 'utf8')
+          .trim();
+        const nextPriv = fs
+          .readFileSync(path.join(cliOutDir, 'manifest-next.priv.hex'), 'utf8')
+          .trim();
+        expect(stdout).not.toContain(activePriv);
+        expect(stdout).not.toContain(nextPriv);
+      } finally {
+        fs.rmSync(cliOutDir, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(externalDir, { recursive: true, force: true });
+    }
+  });
+
+  it('builds channel beta sequence N+1 manifest with mirrors, signed with external key, and verifies URLs/hashes', async () => {
+    const repoRoot = path.resolve(__dirname, '../..');
+    const candidateBase = os.tmpdir().toLowerCase().startsWith(repoRoot.toLowerCase())
+      ? os.homedir()
+      : os.tmpdir();
+    const externalDir = fs.mkdtempSync(path.join(candidateBase, 'klypwise-beta-manifest-test-'));
+
+    try {
+      const [activeKey] = generateProductionKeyPairs({
+        outDir: externalDir,
+        kids: ['manifest-active'],
+      });
+      expect(activeKey).toBeDefined();
+
+      const artifactPath = path.join(tmpDir, 'test-component.bin');
+      const artifactSha = computeSha256(artifactPath);
+      const artifactSize = fs.statSync(artifactPath).size;
+
+      const prevManifest = path.join(tmpDir, 'prev-manifest.json');
+      fs.writeFileSync(prevManifest, JSON.stringify({ schema: 1, sequence: 7 }));
+
+      const outBundleDir = path.join(tmpDir, 'beta-bundle');
+      const res = await buildBetaManifestBundle({
+        owner: 'testowner',
+        prevManifestPath: prevManifest,
+        keyPath: activeKey!.privPath,
+        kid: 'manifest-active',
+        outDir: outBundleDir,
+        componentOverrides: [
+          {
+            component: 'yt-dlp',
+            version: '2026.10.26',
+            platform: 'windows-x86_64',
+            url: `${devServer.url}/test-component.bin`,
+            mirrors: [`${devServer.url}/test-component.bin`],
+            size_bytes: artifactSize,
+            sha256: artifactSha,
+            archive: 'none',
+            files: [],
+            min_app_version: '0.1.0-beta.1',
+            rollout_percent: 100,
+          },
+        ],
+      });
+
+      expect(res.sequence).toBe(8);
+      const builtManifest = JSON.parse(fs.readFileSync(res.manifestPath, 'utf8'));
+      expect(builtManifest.channel).toBe('beta');
+      expect(builtManifest.sequence).toBe(8);
+      expect(builtManifest.components[0].mirrors).toEqual([`${devServer.url}/test-component.bin`]);
+
+      const sigJson = JSON.parse(fs.readFileSync(res.sigPath, 'utf8'));
+      expect(sigJson.kid).toBe('manifest-active');
+      expect(fs.existsSync(res.instructionsPath)).toBe(true);
+
+      const urlResults = await verifyManifestEntries(builtManifest, { headOnly: false });
+      expect(urlResults.length).toBe(1);
+      expect(urlResults[0]!.ok).toBe(true);
+      expect(urlResults[0]!.sha256).toBe(artifactSha);
+
+      // Tampered URL / wrong_content mode fails verification
+      const badManifest = {
+        ...builtManifest,
+        components: [
+          {
+            ...builtManifest.components[0],
+            url: `${devServer.url}/test-component.bin?test_mode=wrong_content`,
+          },
+        ],
+      };
+      const badResults = await verifyManifestEntries(badManifest, { headOnly: false });
+      expect(badResults[0]!.ok).toBe(false);
+
+      const pinnedView = buildUpstreamPinnedManifestView();
+      expect(pinnedView.components.some((c) => c.component === 'yt-dlp')).toBe(true);
+      expect(pinnedView.components.some((c) => c.component === 'ggml-small-q5_1.bin')).toBe(true);
+    } finally {
+      fs.rmSync(externalDir, { recursive: true, force: true });
+    }
+  });
+
+  it('configures per-user NSIS installer hooks and verifies verify-installer.ps1 against SHA256SUMS', () => {
+    const tauriConfPath = path.resolve(__dirname, '../../apps/desktop/src-tauri/tauri.conf.json');
+    const conf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
+    expect(conf.bundle.targets).toContain('nsis');
+    expect(conf.bundle.windows.nsis.installMode).toBe('currentUser');
+    expect(conf.bundle.windows.nsis.installerHooks).toBe('installer/nsis-hooks.nsh');
+    expect(conf.bundle.windows.webviewInstallMode.type).toBe('downloadBootstrapper');
+
+    const hookPath = path.resolve(
+      __dirname,
+      '../../apps/desktop/src-tauri/installer/nsis-hooks.nsh'
+    );
+    const hookSrc = fs.readFileSync(hookPath, 'utf8');
+    expect(hookSrc).toContain('!macro NSIS_HOOK_POSTUNINSTALL');
+    expect(hookSrc).toContain('bootstrap.json');
+    expect(hookSrc).toContain('MB_DEFBUTTON2');
+
+    if (process.platform !== 'win32') {
+      return;
+    }
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'klypwise-verify-ps1-'));
+    try {
+      const verifyScriptSrc = path.resolve(__dirname, '../verify-installer.ps1');
+      const verifyScriptDst = path.join(tmpDir, 'verify-installer.ps1');
+      fs.copyFileSync(verifyScriptSrc, verifyScriptDst);
+
+      const dummyExe = path.join(tmpDir, 'Klypwise_0.1.0-beta.1_x64-setup.exe');
+      const payload = Buffer.from('beta0-dummy-nsis-payload');
+      fs.writeFileSync(dummyExe, payload);
+      const validSha = computeSha256(payload);
+
+      const checksumFile = path.join(tmpDir, 'SHA256SUMS.txt');
+      fs.writeFileSync(
+        checksumFile,
+        `${validSha}  Klypwise_0.1.0-beta.1_x64-setup.exe\r\n`,
+        'utf8'
+      );
+
+      const okOutput = execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', verifyScriptDst],
+        { cwd: tmpDir, encoding: 'utf8' }
+      );
+      expect(okOutput).toContain('[OK]');
+
+      // Tamper with payload -> must fail with non-zero exit
+      fs.writeFileSync(dummyExe, Buffer.from('tampered-payload'));
+      expect(() =>
+        execFileSync(
+          'powershell.exe',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', verifyScriptDst],
+          { cwd: tmpDir, encoding: 'utf8', stdio: 'pipe' }
+        )
+      ).toThrow();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('keeps bundled THIRD_PARTY_NOTICES.md in sync with root notices file', () => {
+    const rootNotices = fs.readFileSync(
+      path.resolve(__dirname, '../../THIRD_PARTY_NOTICES.md'),
+      'utf8'
+    );
+    const bundledNotices = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        '../../apps/desktop/src-tauri/resources/notices/THIRD_PARTY_NOTICES.md'
+      ),
+      'utf8'
+    );
+    expect(bundledNotices).toBe(rootNotices);
   });
 });

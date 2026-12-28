@@ -1,12 +1,12 @@
 # Third-Party Software Notices & Licenses
 
-This document lists the third-party software components, open-source libraries, binary sidecars, models, and fonts distributed with or utilized by **Clipper Helper**.
+This document lists the third-party software components, open-source libraries, binary sidecars, models, and fonts distributed with or utilized by **Klypwise**.
 
 ---
 
 ## 1. Binary Inventory & Component Manifest Catalog
 
-The following external binaries and models are bundled with the installer or distributed via the signed component manifest into `%LOCALAPPDATA%\ClipperHelper\bin\`:
+The following external binaries and models are bundled with the installer or distributed via the signed component manifest into `%LOCALAPPDATA%\Klypwise\bin\`:
 
 | Component | Target Binary / Artifact | Version / Commit | Upstream Source URL | License | Package SHA-256 | Extracted Size | Update Channel |
 |---|---|---|---|---|---|---|---|
@@ -16,7 +16,10 @@ The following external binaries and models are bundled with the installer or dis
 | **whisper.cpp** | `whisper.exe` | `v1.7.1` (pinned) | [whisper.cpp GitHub](https://github.com/ggerganov/whisper.cpp) | **MIT** | Pinned per architecture probe | ~8.5 MB | Signed Manifest (`get-component-manifest`) |
 | **Whisper Model (Base)** | `ggml-base.bin` | OpenAI Whisper GGML | [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) | **MIT** | `d4e5...` (verified on fetch) | ~142 MB | On-demand fetch (verified hash) |
 | **Whisper Model (Small)**| `ggml-small.bin` | OpenAI Whisper GGML | [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) | **MIT** | `5535...` (verified on fetch) | ~466 MB | On-demand fetch (verified hash) |
-| **Montserrat Font** | `Montserrat[wght].ttf` | Google Fonts (Variable) | [google/fonts](https://github.com/google/fonts/tree/main/ofl/montserrat) | **SIL OFL 1.1** | `a9b2...` (bundled) | 744 KB | Installer asset bundle |
+| **Montserrat Font** | `Montserrat-Bold.ttf` | Google Fonts (SIL OFL) | [google/fonts](https://github.com/google/fonts/tree/main/ofl/montserrat) | **SIL OFL 1.1** | `0f7b311b2f3279e4eef9b2f968bcdbab6e28f4daeb1f049f4f278a902bcd82f7` | 727 KB | Bundled (`resources/fonts/`) |
+| **Poppins Font** | `Poppins-Bold.ttf` | Google Fonts (SIL OFL) | [google/fonts](https://github.com/google/fonts/tree/main/ofl/poppins) | **SIL OFL 1.1** | `983676516167748b74de6f4771fb384c664fd913acb8b471122ecacf5da5ea6c` | 152 KB | Bundled (`resources/fonts/`) |
+| **Inter Font** | `Inter-Bold.ttf` | Google Fonts (SIL OFL) | [google/fonts](https://github.com/google/fonts/tree/main/ofl/inter) | **SIL OFL 1.1** | `29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031` | 856 KB | Bundled (`resources/fonts/`) |
+| **Anton Font** | `Anton-Regular.ttf` | Google Fonts (SIL OFL) | [google/fonts](https://github.com/google/fonts/tree/main/ofl/anton) | **SIL OFL 1.1** | `a4ba3a92350ebb031da0cb47630ac49eb265082ca1bc0450442f4a83ab947cab` | 167 KB | Bundled (`resources/fonts/`) |
 
 ---
 
@@ -26,7 +29,7 @@ Every official release installer and portable archive includes a `licenses/` dir
 
 ```
 licenses/
-├── LICENSE.clipper-helper.txt    # Clipper Helper End-User License Agreement
+├── LICENSE.klypwise.txt    # Klypwise End-User License Agreement
 ├── THIRD_PARTY_NOTICES.md        # This comprehensive notice document
 ├── ffmpeg/
 │   ├── COPYING.LGPLv3            # GNU Lesser General Public License version 3 text
@@ -74,8 +77,8 @@ licenses/
 - **Copyright:** (c) 2000-2026 the FFmpeg developers.
 - **License:** GNU Lesser General Public License version 3 (LGPLv3).
 - **Compliance Documentation:** See [docs/compliance/FFMPEG.md](docs/compliance/FFMPEG.md).
-- **Source Code Availability:** Full source code is mirrored at `https://cdn.clipperhelper.com/sources/ffmpeg/ffmpeg-n9.0.2-58-g8c7ef49002-source.tar.xz`.
-- **User Modification:** Users may replace the FFmpeg executables and shared DLLs in `%LOCALAPPDATA%\ClipperHelper\bin\ffmpeg\` per the instructions in `docs/compliance/FFMPEG.md`.
+- **Source Code Availability:** Full source code is mirrored at `https://cdn.klypwise.com/sources/ffmpeg/ffmpeg-n9.0.2-58-g8c7ef49002-source.tar.xz`.
+- **User Modification:** Users may replace the FFmpeg executables and shared DLLs in `%LOCALAPPDATA%\Klypwise\bin\ffmpeg\` per the instructions in `docs/compliance/FFMPEG.md`.
 
 ### 3.2 yt-dlp
 - **Copyright:** yt-dlp contributors ([https://github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp)).
@@ -93,12 +96,48 @@ licenses/
 - **Model Weights Notice:** The Whisper model weights distributed by OpenAI are licensed under the MIT License ([OpenAI Whisper](https://github.com/openai/whisper)).
 
 ### 3.5 Typography & Caption Fonts
-- **Fonts:** Montserrat, Poppins, Inter, Anton.
-- **License:** SIL Open Font License 1.1 (OFL-1.1).
-- **Restrictions:** Font software is not sold by itself; reserved font names are preserved.
+Bundled under `apps/desktop/src-tauri/resources/fonts/` alongside `SHA256SUMS.txt` and per-family SIL Open Font License 1.1 (`OFL-1.1`) files:
+
+#### 3.5.1 Montserrat
+- **Font File:** `Montserrat-Bold.ttf` (`SHA-256: 0f7b311b2f3279e4eef9b2f968bcdbab6e28f4daeb1f049f4f278a902bcd82f7`)
+- **Version:** `Version 9.000`
+- **Copyright:** Copyright 2011 The Montserrat Project Authors ([https://github.com/JulietaUla/Montserrat](https://github.com/JulietaUla/Montserrat)).
+- **License:** SIL Open Font License 1.1 (`Montserrat-OFL.txt`). Reserved Font Name: `Montserrat`.
+
+#### 3.5.2 Poppins
+- **Font File:** `Poppins-Bold.ttf` (`SHA-256: 983676516167748b74de6f4771fb384c664fd913acb8b471122ecacf5da5ea6c`)
+- **Version:** `4.004`
+- **Copyright:** Copyright 2020 The Poppins Project Authors ([https://github.com/itfoundry/Poppins](https://github.com/itfoundry/Poppins)).
+- **License:** SIL Open Font License 1.1 (`Poppins-OFL.txt`). Reserved Font Name: `Poppins`.
+
+#### 3.5.3 Inter
+- **Font File:** `Inter-Bold.ttf` (`SHA-256: 29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031`)
+- **Version:** `Version 4.001;git-66647c0bb`
+- **Copyright:** Copyright 2016 The Inter Project Authors ([https://github.com/rsms/inter](https://github.com/rsms/inter)).
+- **License:** SIL Open Font License 1.1 (`Inter-OFL.txt`). Reserved Font Name: `Inter`.
+
+#### 3.5.4 Anton
+- **Font File:** `Anton-Regular.ttf` (`SHA-256: a4ba3a92350ebb031da0cb47630ac49eb265082ca1bc0450442f4a83ab947cab`)
+- **Version:** `Version 2.116; ttfautohint (v1.8.3)`
+- **Copyright:** Copyright 2020 The Anton Project Authors ([https://github.com/googlefonts/AntonFont](https://github.com/googlefonts/AntonFont)).
+- **License:** SIL Open Font License 1.1 (`Anton-OFL.txt`). Reserved Font Name: `Anton`.
+
+#### 3.5.5 Bundled UI Webfonts (`apps/desktop/src/assets/fonts/`)
+Bundled locally as WOFF2 alongside `SHA256SUMS.txt` and per-family OFL-1.1 license files (`Inter-OFL.txt`, `JetBrainsMono-OFL.txt`) for zero-network offline rendering:
+- **Inter (v4.1, weights 400/500/600):**
+  - `Inter-Regular.woff2` (`SHA-256: e06f6b1bc553aaea4e4668023ed0ab0a147129c3107f511bc7d03d361b0ae085`)
+  - `Inter-Medium.woff2` (`SHA-256: 0ff3e94614e1493eb556314fd247ae6c4a85a7783b4cc86be539940cf83f2a48`)
+  - `Inter-SemiBold.woff2` (`SHA-256: 5cb7103e4e605989afebc03d989c79201e54b21b5183db33981f70db9178a301`)
+  - Copyright 2016 The Inter Project Authors ([https://github.com/rsms/inter](https://github.com/rsms/inter)) · License: SIL Open Font License 1.1 (`Inter-OFL.txt`).
+- **JetBrains Mono (v2.304, weights 400/500):**
+  - `JetBrainsMono-Regular.woff2` (`SHA-256: a9cb1cd82332b23a47e3a1239d25d13c86d16c4220695e34b243effa999f45f2`)
+  - `JetBrainsMono-Medium.woff2` (`SHA-256: 086c48dfbea9ddaff1320f7e09399b8e2924e88ce67453721255db3bdbb5a353`)
+  - Copyright 2020 The JetBrains Mono Project Authors ([https://github.com/JetBrains/JetBrainsMono](https://github.com/JetBrains/JetBrainsMono)) · License: SIL Open Font License 1.1 (`JetBrainsMono-OFL.txt`).
+
+- **Font Licensing Restrictions & Emoji Policy:** Font software is never sold by itself; reserved font names are preserved per OFL-1.1. Bundled pure-typography TTF files omit color emoji bitmap tables; MVP captions strip emoji before ASS rendering.
 
 ### 3.6 Rust & Node.js Ecosystem Libraries
-Clipper Helper incorporates open-source libraries from the Rust crate ecosystem (e.g., Tauri, Tokio, Serde, Specta, Tracing, Rusqlite) and npm ecosystem (e.g., React, TailwindCSS, Zustand, TanStack Query). All such dependencies are licensed under permissive open-source licenses (MIT, Apache-2.0, or BSD). Full automated manifests are generated during CI build using `cargo-about` and `license-checker`.
+Klypwise incorporates open-source libraries from the Rust crate ecosystem (e.g., Tauri, Tokio, Serde, Specta, Tracing, Rusqlite) and npm ecosystem (e.g., React, TailwindCSS, Zustand, TanStack Query). All such dependencies are licensed under permissive open-source licenses (MIT, Apache-2.0, or BSD). Full automated manifests are generated during CI build using `cargo-about` and `license-checker`.
 
 ---
 
@@ -109,27 +148,27 @@ Clipper Helper incorporates open-source libraries from the Rust crate ecosystem 
 > The following items represent technical observations and identified legal risk boundaries compiled by the engineering team. They are flagged for formal review and advice by qualified intellectual property counsel prior to commercial general availability (GA).
 
 ### 4.1 H.264 / AVC Patent Pool Royalties (Via LA / MPEG LA)
-- **Technical Context:** Clipper Helper decodes H.264 video streams from YouTube and encodes H.264 video files during export.
-- **Encoding Delegation:** For export encoding, Clipper Helper defaults to hardware encoders (`h264_mf`, `h264_amf`, `h264_nvenc`, `h264_qsv`). In the case of `h264_mf`, the encoding transform is performed by Microsoft's Windows Media Foundation or the GPU vendor's hardware driver (e.g. NVIDIA, AMD, Intel), where licensing royalties are paid by the OS/hardware OEM.
+- **Technical Context:** Klypwise decodes H.264 video streams from YouTube and encodes H.264 video files during export.
+- **Encoding Delegation:** For export encoding, Klypwise defaults to hardware encoders (`h264_mf`, `h264_amf`, `h264_nvenc`, `h264_qsv`). In the case of `h264_mf`, the encoding transform is performed by Microsoft's Windows Media Foundation or the GPU vendor's hardware driver (e.g. NVIDIA, AMD, Intel), where licensing royalties are paid by the OS/hardware OEM.
 - **Decoding & Software Codec:** FFmpeg includes software decoders for H.264 (`avcodec`).
 - **Counsel Questions:**
   1. Does distributing a pre-compiled LGPL FFmpeg binary containing an H.264 software decoder trigger patent royalty obligations under the Via LA (formerly MPEG LA) AVC Patent Portfolio License for desktop software distributed to end users?
   2. Does the annual volume threshold (e.g. fewer than 100,000 units distributed per year without royalty under standard AVC pool terms) apply to freemium desktop applications distributing free downloads?
-  3. Does routing all encoding through Windows Media Foundation (`h264_mf`) and hardware MFTs fully shield Clipper Helper from patent infringement liability for video encoding?
+  3. Does routing all encoding through Windows Media Foundation (`h264_mf`) and hardware MFTs fully shield Klypwise from patent infringement liability for video encoding?
 
 ### 4.2 LGPLv3 Section 6 & "Anti-Tivoization" Terms in Commercial Desktop Software
 - **Technical Context:** Candidate build 2 is compiled with `--enable-version3`, triggering LGPLv3 terms. Section 6 of GPLv3 (incorporated into LGPLv3) requires distributors to provide "Installation Information" sufficient to allow modified versions of the library to run.
-- **Implementation:** Clipper Helper spawns FFmpeg out-of-process via standard OS process calls, loads it from an unencrypted `%LOCALAPPDATA%` directory, and provides documentation allowing users to swap the binary.
+- **Implementation:** Klypwise spawns FFmpeg out-of-process via standard OS process calls, loads it from an unencrypted `%LOCALAPPDATA%` directory, and provides documentation allowing users to swap the binary.
 - **Counsel Questions:**
   1. Does our out-of-process architecture and documented replacement mechanism fully satisfy LGPLv3 Section 6 requirements without requiring disclosure of any proprietary application source code?
   2. Does Code Signing (Authenticode) on the outer installer or application binary conflict with user modification rights if the external sidecar directory itself is not signature-locked?
-  3. Does the Clipper Helper desktop application qualify as a "User Product" under LGPLv3 / GPLv3 Section 6 terms (which determines the legal scope of the Installation Information / anti-tivoization requirement)?
+  3. Does the Klypwise desktop application qualify as a "User Product" under LGPLv3 / GPLv3 Section 6 terms (which determines the legal scope of the Installation Information / anti-tivoization requirement)?
 
 ### 4.3 Cisco OpenH264 Patent License Scope
 - **Technical Context:** BtbN's build enables `libopenh264`. Cisco provides binary modules with royalty coverage under MPEG LA / Via LA, but BtbN compiles from source.
 - **Counsel Questions:**
   1. Does Cisco's patent indemnity extend to binaries compiled from OpenH264 source by third parties, or is it strictly limited to binary downloads hosted on Cisco's infrastructure?
-  2. Should Clipper Helper continue to treat `libopenh264` as strictly unapproved and forbidden from the encoder fallback chain?
+  2. Should Klypwise continue to treat `libopenh264` as strictly unapproved and forbidden from the encoder fallback chain?
 
 ### 4.4 Native TLS Stack via Microsoft Schannel vs Third-Party Cryptographic Libraries
 - **Technical Context:** The candidate FFmpeg build was deliberately compiled with `--enable-schannel`, utilizing Microsoft Windows' native Schannel/CryptoAPI for HTTPS requests rather than OpenSSL or GnuTLS.

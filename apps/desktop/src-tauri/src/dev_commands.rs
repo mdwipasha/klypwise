@@ -77,22 +77,22 @@ static LAST_VERIFIED_MANIFEST: Mutex<Option<ComponentManifest>> = Mutex::new(Non
 
 pub const DEV_EXTRA_KEYS: &[crate::manifest::ManifestPublicKey] =
     &[crate::manifest::ManifestPublicKey {
-        kid: "clipper-manifest-dev",
+        kid: "klypwise-manifest-dev",
         public_key_hex: "aaaf48f0cbd01c1f79573f139a5b0401b488ac44e0b103d64dea533b075c997b",
     }];
 
-/// Resolves embedded dev key plus optional runtime `.dev-keys/clipper-manifest-dev.pub.hex`
+/// Resolves embedded dev key plus optional runtime `.dev-keys/klypwise-manifest-dev.pub.hex`
 /// (debug-only helper so freshly generated dev keys work cleanly without editing source).
 fn load_dev_keys() -> Vec<crate::manifest::ManifestPublicKey> {
     let mut keys = DEV_EXTRA_KEYS.to_vec();
     let pub_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../.dev-keys/clipper-manifest-dev.pub.hex");
+        .join("../../../.dev-keys/klypwise-manifest-dev.pub.hex");
     if let Ok(raw_hex) = std::fs::read_to_string(pub_path) {
         let trimmed = raw_hex.trim().to_string();
         if trimmed.len() == 64 && !keys.iter().any(|k| k.public_key_hex == trimmed) {
             let leaked: &'static str = Box::leak(trimmed.into_boxed_str());
             keys.push(crate::manifest::ManifestPublicKey {
-                kid: "clipper-manifest-dev",
+                kid: "klypwise-manifest-dev",
                 public_key_hex: leaked,
             });
         }
@@ -266,7 +266,7 @@ pub async fn dev_run_fake_sidecar(mode: String) -> Result<DevSidecarRunResult, S
         .collect();
 
     let ws_root = crate::security::get_workspace_root()
-        .unwrap_or_else(|_| std::env::temp_dir().join("clipper-dev-fake"));
+        .unwrap_or_else(|_| std::env::temp_dir().join("klypwise-dev-fake"));
     let spec = crate::sidecars::create_component_spec("fake-sidecar", &bin, args, &ws_root)
         .map_err(|e| e.to_string())?;
     let supervisor = SidecarSupervisor::new();
@@ -295,13 +295,13 @@ pub async fn dev_run_fake_sidecar(mode: String) -> Result<DevSidecarRunResult, S
 /// Resolves the Node.js executable using an explicit path or debug override,
 /// avoiding reliance on stripped sidecar PATH environment (ARCHITECTURE §13, SECURITY §9).
 pub fn find_node_executable() -> Result<PathBuf, String> {
-    if let Ok(custom) = std::env::var("CLIPPER_DEV_NODE_PATH") {
+    if let Ok(custom) = std::env::var("KLYPWISE_DEV_NODE_PATH") {
         let p = PathBuf::from(&custom);
         if p.exists() {
             return Ok(p);
         }
         tracing::warn!(
-            "CLIPPER_DEV_NODE_PATH was set to {:?}, but file does not exist",
+            "KLYPWISE_DEV_NODE_PATH was set to {:?}, but file does not exist",
             custom
         );
     }
@@ -1023,6 +1023,261 @@ pub fn dev_clear_custom_ffmpeg(app: tauri::AppHandle) -> Result<CustomFfmpegStat
         .map_err(|e| e.to_string())?;
     let _ = CapabilityStatus::Pass;
     Ok(status)
+}
+
+#[derive(Serialize, Deserialize, Type, Debug, Clone)]
+pub struct DevImportedFixtureProject {
+    pub project_id: String,
+    pub title: String,
+    pub rel_path: String,
+    pub composition_json: String,
+    pub comp_hash: String,
+    pub duration_ms: u32,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+}
+
+/// Pure helper (debug-only) that imports a local MP4 fixture as an already-downloaded project
+/// with verified media metadata and initial `CompositionV1`, bypassing YouTube intake/download.
+pub async fn import_fixture_project_inner(
+    ws_root: &Path,
+    store: &LocalStore,
+    in_use: &InUseRegistry,
+    fixture_path: &Path,
+    title: Option<&str>,
+    in_ms: Option<u32>,
+    out_ms: Option<u32>,
+) -> Result<DevImportedFixtureProject, DevCommandError> {
+    use crate::composition::{
+        build_initial_composition, canonicalize_and_hash, write_project_composition_file,
+    };
+    use crate::download::{validate_ffprobe_output, DownloadStageOutcome, DownloadWindow};
+    use crate::probe::{PreviewMode, ProbeInfo};
+    use crate::sidecars::create_component_spec;
+    use crate::store::{ArtifactRepo, ProjectRepo};
+    use crate::url_intake;
+    use sha2::{Digest, Sha256};
+
+    if !fixture_path.is_file() {
+        return Err(DevCommandError {
+            code: "E_VERIFY_FAILED".to_string(),
+            message: format!("Fixture file not found: {}", fixture_path.display()),
+        });
+    }
+
+    let meta = std::fs::metadata(fixture_path).map_err(|e| DevCommandError {
+        code: "E_DISK_FULL".to_string(),
+        message: format!("Stat fixture failed: {}", e),
+    })?;
+
+    let resolver = ComponentResolver::new(ws_root.to_path_buf(), store.clone(), in_use.clone());
+    let ffprobe = resolver
+        .resolve_executable("ffmpeg", "ffprobe.exe")
+        .map_err(|e| DevCommandError {
+            code: e.error_code().to_string(),
+            message: e.to_string(),
+        })?;
+
+    let mut spec = create_component_spec(
+        "ffmpeg",
+        &ffprobe.path,
+        [
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            &fixture_path.to_string_lossy(),
+        ],
+        ws_root,
+    )
+    .map_err(|e| DevCommandError {
+        code: "E_VERIFY_FAILED".to_string(),
+        message: e.to_string(),
+    })?;
+    spec.timeout = Some(std::time::Duration::from_secs(30));
+
+    let supervisor = SidecarSupervisor::new();
+    let probe_res = supervisor
+        .run_to_completion(&spec, None)
+        .await
+        .map_err(|e| DevCommandError {
+            code: "E_VERIFY_FAILED".to_string(),
+            message: format!("ffprobe fixture failed: {}", e),
+        })?;
+    if probe_res.exit_code != 0 {
+        return Err(DevCommandError {
+            code: "E_VERIFY_FAILED".to_string(),
+            message: format!("ffprobe exited with code {}", probe_res.exit_code),
+        });
+    }
+
+    let media = validate_ffprobe_output(&probe_res.stdout, meta.len(), None).map_err(|e| {
+        DevCommandError {
+            code: e.error_code().to_string(),
+            message: e.to_string(),
+        }
+    })?;
+
+    let fixture_bytes = std::fs::read(fixture_path).map_err(|e| DevCommandError {
+        code: "E_DISK_FULL".to_string(),
+        message: format!("Read fixture failed: {}", e),
+    })?;
+    let fixture_sha = hex::encode(Sha256::digest(&fixture_bytes));
+    let safe_title = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("M1.8 Fixture Project")
+        .to_string();
+
+    let parsed = url_intake::parse_youtube_url("https://www.youtube.com/watch?v=FXT00000001")
+        .map_err(|e| DevCommandError {
+            code: "E_YT_URL_INVALID".to_string(),
+            message: e.to_string(),
+        })?;
+    let duration_secs = (media.duration_ms / 1000).max(1);
+    let info = ProbeInfo {
+        id: "FXT00000001".to_string(),
+        title: safe_title.clone(),
+        channel: "Klypwise Fixture".to_string(),
+        duration_seconds: duration_secs,
+        live_status: Some("not_live".to_string()),
+        availability: Some("public".to_string()),
+        playable_in_embed: true,
+        was_live: false,
+        is_live: false,
+        estimated_bytes_per_second: Some(1_000_000.0),
+        has_avc1_1080p: true,
+        preview_mode: PreviewMode::Embed,
+    };
+
+    let repo = ProjectRepo::new(store);
+    let proj = repo
+        .create_from_probe(&parsed, &info)
+        .map_err(|e| DevCommandError {
+            code: "E_UNKNOWN".to_string(),
+            message: e.to_string(),
+        })?;
+
+    let sel_start = in_ms
+        .unwrap_or(0)
+        .min(media.duration_ms.saturating_sub(500));
+    let sel_end = out_ms
+        .unwrap_or(media.duration_ms)
+        .max(sel_start.saturating_add(500))
+        .min(media.duration_ms);
+    let proj = repo
+        .update_range(&proj.id, sel_start, sel_end)
+        .map_err(|e| DevCommandError {
+            code: "E_UNKNOWN".to_string(),
+            message: e.to_string(),
+        })?;
+
+    let rel_path = format!("cache/fixtures/{}/src.mp4", proj.id);
+    let dst_abs = ws_root.join(&rel_path);
+    if let Some(parent) = dst_abs.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| DevCommandError {
+            code: "E_DISK_FULL".to_string(),
+            message: e.to_string(),
+        })?;
+    }
+    std::fs::copy(fixture_path, &dst_abs).map_err(|e| DevCommandError {
+        code: "E_DISK_FULL".to_string(),
+        message: format!("Copy fixture into workspace failed: {}", e),
+    })?;
+
+    let cache_key = format!("fixture_{}", &fixture_sha[..16]);
+    ArtifactRepo::new(store)
+        .upsert(
+            Some(&proj.id),
+            "source",
+            &cache_key,
+            &rel_path,
+            meta.len(),
+            Some(&fixture_sha),
+        )
+        .map_err(|e| DevCommandError {
+            code: "E_UNKNOWN".to_string(),
+            message: e.to_string(),
+        })?;
+
+    let dl_outcome = DownloadStageOutcome {
+        cache_key,
+        rel_path: rel_path.clone(),
+        abs_path: dst_abs,
+        window: DownloadWindow {
+            selected_start_ms: sel_start,
+            selected_end_ms: sel_end,
+            requested_start_ms: 0,
+            requested_end_ms: media.duration_ms,
+            handle_before_ms: sel_start,
+            handle_after_ms: media.duration_ms.saturating_sub(sel_end),
+        },
+        media: media.clone(),
+        cache_hit: false,
+        wall_ms: 0,
+        reprobed_after_403: false,
+    };
+
+    let comp =
+        build_initial_composition(&proj, &dl_outcome, None).map_err(|e| DevCommandError {
+            code: "E_TEMPLATE_INVALID".to_string(),
+            message: e.to_string(),
+        })?;
+    let (canonical_json, comp_hash) =
+        canonicalize_and_hash(&comp).map_err(|e| DevCommandError {
+            code: "E_TEMPLATE_INVALID".to_string(),
+            message: e.to_string(),
+        })?;
+    write_project_composition_file(ws_root, &proj.id, &canonical_json).map_err(|e| {
+        DevCommandError {
+            code: "E_DISK_FULL".to_string(),
+            message: e.to_string(),
+        }
+    })?;
+    repo.save_composition(&proj.id, &canonical_json, &comp_hash, "downloaded")
+        .map_err(|e| DevCommandError {
+            code: "E_UNKNOWN".to_string(),
+            message: e.to_string(),
+        })?;
+
+    Ok(DevImportedFixtureProject {
+        project_id: proj.id,
+        title: safe_title,
+        rel_path,
+        composition_json: canonical_json,
+        comp_hash,
+        duration_ms: media.duration_ms,
+        width: media.width,
+        height: media.height,
+        fps: media.fps,
+    })
+}
+
+/// Debug-only: imports a local generated MP4 fixture into the workspace as an already-downloaded
+/// project with verified metadata and initial composition (bypassing YouTube).
+#[tauri::command]
+#[specta::specta]
+pub async fn dev_import_fixture_project(
+    app: tauri::AppHandle,
+    fixture_path: String,
+    title: Option<String>,
+    in_ms: Option<u32>,
+    out_ms: Option<u32>,
+) -> Result<DevImportedFixtureProject, DevCommandError> {
+    let (ws_root, store, in_use) = get_app_deps(&app)?;
+    import_fixture_project_inner(
+        &ws_root,
+        &store,
+        &in_use,
+        Path::new(&fixture_path),
+        title.as_deref(),
+        in_ms,
+        out_ms,
+    )
+    .await
 }
 
 #[cfg(test)]

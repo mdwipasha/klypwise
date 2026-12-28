@@ -764,7 +764,7 @@ pub fn verify_yt_dlp_output(
     }
 }
 
-/// Evaluates QuickJS script output from `qjs -e "print('clipper-qjs-ok', 1 + 2)"`.
+/// Evaluates QuickJS script output from `qjs -e "print('klypwise-qjs-ok', 1 + 2)"`.
 pub fn verify_qjs_output(
     eval_stdout: &str,
     version_stdout: Option<&str>,
@@ -786,9 +786,9 @@ pub fn verify_qjs_output(
     });
 
     let mut findings = Vec::new();
-    if eval_clean != "clipper-qjs-ok 3" {
+    if eval_clean != "klypwise-qjs-ok 3" {
         findings.push(format!(
-            "qjs trivial script evaluation returned '{}', expected 'clipper-qjs-ok 3'",
+            "qjs trivial script evaluation returned '{}', expected 'klypwise-qjs-ok 3'",
             eval_clean
         ));
     }
@@ -937,7 +937,7 @@ pub async fn verify_installed_component_capabilities(
                 supervisor,
                 "qjs",
                 &bin,
-                &["-e", "print('clipper-qjs-ok', 1 + 2)"],
+                &["-e", "print('klypwise-qjs-ok', 1 + 2)"],
                 workspace_root,
             )
             .await?;
@@ -954,10 +954,17 @@ pub async fn verify_installed_component_capabilities(
             Ok(report)
         }
         "whisper-cli" | "whisper" => {
-            let bin = version_dir.join("whisper-cli.exe");
-            if !bin.is_file() {
-                return Err(CapabilityError::BinaryMissing(bin.display().to_string()));
-            }
+            let flat_bin = version_dir.join("whisper-cli.exe");
+            let release_bin = version_dir.join("Release").join("whisper-cli.exe");
+            let bin = if flat_bin.is_file() {
+                flat_bin
+            } else if release_bin.is_file() {
+                release_bin
+            } else {
+                return Err(CapabilityError::BinaryMissing(
+                    flat_bin.display().to_string(),
+                ));
+            };
             let out = run_probe(
                 supervisor,
                 "whisper-cli",

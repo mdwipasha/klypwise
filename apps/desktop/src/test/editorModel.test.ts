@@ -1,4 +1,4 @@
-import type { Composition } from '@clipper-helper/shared';
+import type { Composition } from '@klypwise/shared';
 import { describe, expect, it } from 'vitest';
 import {
   centerCropRect,
@@ -6,6 +6,7 @@ import {
   computeBasePortraitCropSize,
   cropRectToCssTransform,
   defaultCropRect,
+  evaluateCropSourceQuality,
   getZoomFromCropRect,
   panCropRect,
   zoomCropRect,
@@ -24,9 +25,11 @@ import {
   formatFrameTimecodeMs,
   frameDurationMs,
   frameToMs,
+  frameToSeekSec,
   msToNearestFrame,
   snapMsToFrame,
   stepByFrames,
+  stepByFramesTarget,
 } from '../editor/frameMath';
 
 function makeComposition(overrides?: Partial<Composition>): Composition {
@@ -121,6 +124,33 @@ describe('frameMath (rational fps, snapping, stepping, clamping)', () => {
       outMs: 11_000,
     });
   });
+
+  it('computes WebView2-safe seek targets inside frame intervals to avoid 60fps PTS truncation repeats', () => {
+    const fps60 = { num: 60, den: 1 };
+    const fps5994 = { num: 60_000, den: 1001 };
+
+    // Frame 2 PTS = 2/60 = 0.033333...s (integer 33ms would fall BEFORE PTS!)
+    // frameToSeekSec adds +0.25 frame margin -> strictly inside [2/60, 3/60)
+    const sec2 = frameToSeekSec(2, fps60, 10_000);
+    expect(sec2).toBeGreaterThan(2 / 60);
+    expect(sec2).toBeLessThan(3 / 60);
+
+    // Stepping 12 consecutive frames from 0 never hits a previous frame PTS boundary
+    let curSec = 0;
+    for (let f = 1; f <= 12; f += 1) {
+      const next = stepByFramesTarget(curSec, 1, fps60, 10_000);
+      expect(next.targetIndex).toBe(f);
+      expect(next.targetSec).toBeGreaterThan(f / 60);
+      expect(next.targetSec).toBeLessThan((f + 0.5) / 60);
+      curSec = f / 60;
+    }
+
+    // Same invariant holds for 59.94 fps
+    const ntscStep = stepByFramesTarget(1001 / 60_000, 1, fps5994, 10_000);
+    expect(ntscStep.targetIndex).toBe(2);
+    expect(ntscStep.targetSec).toBeGreaterThan((2 * 1001) / 60_000);
+    expect(ntscStep.targetSec).toBeLessThan((3 * 1001) / 60_000);
+  });
 });
 
 describe('cropMath (9:16 locked aspect, zoom 1x-3x, pan clamping, CSS parity)', () => {
@@ -177,6 +207,52 @@ describe('cropMath (9:16 locked aspect, zoom 1x-3x, pan clamping, CSS parity)', 
     const safeFromNan = clampCropRect({ x: NaN, y: -5, w: -1, h: 2 }, 1920, 1080);
     expect(safeFromNan.x).toBeGreaterThanOrEqual(0);
     expect(safeFromNan.w).toBeGreaterThan(0);
+  });
+
+  it('matches the shared 5-case crop pixel parity table with Rust render.rs', () => {
+    const cases = [
+      {
+        sw: 1920,
+        sh: 1080,
+        crop: { x: 0.341797, y: 0.0, w: 0.316406, h: 1.0 },
+        expW: 608,
+        expH: 1080,
+      },
+      {
+        sw: 1920,
+        sh: 1080,
+        crop: { x: 0.420898, y: 0.25, w: 0.158203, h: 0.5 },
+        expW: 304,
+        expH: 540,
+      },
+      {
+        sw: 1280,
+        sh: 720,
+        crop: { x: 0.341797, y: 0.0, w: 0.316406, h: 1.0 },
+        expW: 404,
+        expH: 720,
+      },
+      { sw: 1080, sh: 1920, crop: { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, expW: 1080, expH: 1920 },
+      {
+        sw: 1366,
+        sh: 768,
+        crop: { x: 0.341874, y: 0.0, w: 0.316252, h: 1.0 },
+        expW: 432,
+        expH: 768,
+      },
+    ];
+    for (const c of cases) {
+      const css = cropRectToCssTransform(c.crop, 1080, 1920, c.sw, c.sh);
+      const pxW = Math.round((c.crop.w * c.sw) / 2) * 2;
+      const pxH = Math.round((c.crop.h * c.sh) / 2) * 2;
+      expect(pxW).toBe(c.expW);
+      expect(pxH).toBe(c.expH);
+      // Viewport 1080x1920 maps to exact same normalized rect on uncropped video box
+      expect(1080 / css.videoWidthPx).toBeCloseTo(c.crop.w, 4);
+      expect(1920 / css.videoHeightPx).toBeCloseTo(c.crop.h, 4);
+      expect(-css.translateXPx / css.videoWidthPx).toBeCloseTo(c.crop.x, 4);
+      expect(-css.translateYPx / css.videoHeightPx).toBeCloseTo(c.crop.y, 4);
+    }
   });
 });
 
@@ -288,5 +364,27 @@ describe('editorState command pattern, coalescing, undo/redo limit & property in
       }
       state = afterDo;
     }
+  });
+
+  it('classifies source crop upscale quality (baik <= 1.8x, sedang <= 2.5x, buram > 2.5x)', () => {
+    const base1080 = defaultCropRect(1920, 1080);
+    const qGood = evaluateCropSourceQuality(base1080, 1920, 1080);
+    expect(qGood.effectiveUpscaleFactor).toBeCloseTo(1.78, 1);
+    expect(qGood.tier).toBe('baik');
+
+    const zoomedMedium = zoomCropRect(base1080, 1.25, 1920, 1080);
+    const qMedium = evaluateCropSourceQuality(zoomedMedium, 1920, 1080);
+    expect(qMedium.effectiveUpscaleFactor).toBeGreaterThan(1.8);
+    expect(qMedium.effectiveUpscaleFactor).toBeLessThanOrEqual(2.5);
+    expect(qMedium.tier).toBe('sedang');
+
+    const zoomedSoft = zoomCropRect(base1080, 1.8, 1920, 1080);
+    const qSoft = evaluateCropSourceQuality(zoomedSoft, 1920, 1080);
+    expect(qSoft.effectiveUpscaleFactor).toBeGreaterThan(2.5);
+    expect(qSoft.tier).toBe('buram');
+
+    const base720 = defaultCropRect(1280, 720);
+    const q720 = evaluateCropSourceQuality(base720, 1280, 720);
+    expect(q720.tier).toBe('buram');
   });
 });

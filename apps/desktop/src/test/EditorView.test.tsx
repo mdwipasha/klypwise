@@ -1,4 +1,4 @@
-import type { Composition } from '@clipper-helper/shared';
+import type { Composition } from '@klypwise/shared';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -32,6 +32,9 @@ vi.mock('../ipc/bindings', async () => {
       thumbnailProgressEvent: {
         listen: vi.fn().mockResolvedValue(() => undefined),
       },
+      jobEventPayload: {
+        listen: vi.fn().mockResolvedValue(() => undefined),
+      },
     },
     commands: {
       ...actual.commands,
@@ -41,6 +44,42 @@ vi.mock('../ipc/bindings', async () => {
       cancelProjectThumbnails: vi.fn().mockResolvedValue({ status: 'ok', data: true }),
       recordWebviewError: vi.fn().mockResolvedValue({ status: 'ok', data: true }),
       startGenerateJob: vi.fn(),
+      listExportJobs: vi.fn().mockResolvedValue({ status: 'ok', data: [] }),
+      getExportOutputDir: vi
+        .fn()
+        .mockResolvedValue({ status: 'ok', data: 'C:\\Users\\Test\\Videos\\Klypwise' }),
+      getSettingsOverview: vi.fn().mockResolvedValue({
+        status: 'ok',
+        data: {
+          language: 'id',
+          speech_state: {
+            active: 'base',
+            default_recommended: 'base',
+            user_override: null,
+            downgrade_suggested: false,
+            downgrade_dismissed: false,
+          },
+          encoder_status: {
+            chain_order: ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_mf'],
+            cached_encoder: 'h264_amf',
+            cached_fingerprint: 'fp-1',
+            current_fingerprint: 'fp-1',
+            fingerprint_matches: true,
+            is_windows_n_kn: false,
+            fallback_history: [],
+          },
+          hardware: {},
+          data_root_redacted: 'C:\\DataRoot\\Klypwise',
+          is_default_data_root: true,
+          is_onedrive: false,
+          first_run_notice_accepted: true,
+        },
+      }),
+      startExportJob: vi.fn(),
+      retryExportJob: vi.fn(),
+      cancelJob: vi.fn(),
+      openExportFolder: vi.fn(),
+      playExportedFile: vi.fn(),
     },
   };
 });
@@ -161,8 +200,14 @@ describe('EditorView & EditorTimeline UI', () => {
     pausedFlag = true;
 
     vi.mocked(events.thumbnailProgressEvent.listen).mockResolvedValue(() => undefined);
+    vi.mocked(events.jobEventPayload.listen).mockResolvedValue(() => undefined);
     vi.mocked(commands.cancelProjectThumbnails).mockResolvedValue({ status: 'ok', data: true });
     vi.mocked(commands.recordWebviewError).mockResolvedValue({ status: 'ok', data: true });
+    vi.mocked(commands.listExportJobs).mockResolvedValue({ status: 'ok', data: [] });
+    vi.mocked(commands.getExportOutputDir).mockResolvedValue({
+      status: 'ok',
+      data: 'C:\\Users\\Test\\Videos\\Klypwise',
+    });
 
     videoPlaySpy = vi.fn().mockImplementation(function (this: HTMLVideoElement) {
       pausedFlag = false;
@@ -238,13 +283,13 @@ describe('EditorView & EditorTimeline UI', () => {
     canvasGetContextSpy?.mockRestore();
   });
 
-  it('plays via mocked HTMLVideoElement, updates frame-accurate timecode via rVFC, steps 1/60s, handles shortcuts and disabled Export', async () => {
+  it('plays via mocked HTMLVideoElement, updates frame-accurate timecode via rVFC, steps 1/60s, handles shortcuts and enabled Export', async () => {
     const user = userEvent.setup();
     render(
       <EditorView
         locale="id"
         project={makeProject()}
-        workspaceRoot="C:\\DataRoot\\ClipperHelper"
+        workspaceRoot="C:\\DataRoot\\Klypwise"
         onBackHome={vi.fn()}
         onChangeRange={vi.fn()}
         onOpenDiagnostics={vi.fn()}
@@ -254,7 +299,7 @@ describe('EditorView & EditorTimeline UI', () => {
 
     const video = (await screen.findByTestId('editor-video')) as HTMLVideoElement;
     expect(video.getAttribute('src')).toContain('http://asset.localhost/');
-    expect(screen.getByTestId('btn-export-disabled')).toBeDisabled();
+    expect(screen.getByTestId('btn-export')).toBeEnabled();
     expect(screen.getByTestId('editor-save-status')).toHaveTextContent('Tersimpan');
     expect(screen.getByTestId('editor-playhead-time')).toHaveTextContent('00:05.000');
 
@@ -615,5 +660,136 @@ describe('EditorView & EditorTimeline UI', () => {
       '11111111-1111-4111-8111-111111111111'
     );
     expect(screen.getByTestId('filmstrip-status-note')).toHaveTextContent('Filmstrip dihentikan.');
+  });
+
+  it('loops playback back to inMs when reaching outMs if loop selection is enabled, and continues when toggled off', async () => {
+    const user = userEvent.setup();
+    render(
+      <EditorView
+        locale="id"
+        project={makeProject()}
+        workspaceRoot={null}
+        onBackHome={vi.fn()}
+        onChangeRange={vi.fn()}
+        onOpenDiagnostics={vi.fn()}
+        onProjectUpdated={vi.fn()}
+      />
+    );
+
+    const video = (await screen.findByTestId('editor-video')) as HTMLVideoElement;
+    const loopBtn = screen.getByTestId('btn-loop-toggle');
+    expect(loopBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Start playing inside [5000, 20000]
+    await user.click(screen.getByTestId('btn-play-pause'));
+    await act(async () => {
+      vfcCallback?.(100, { mediaTime: 10.0 });
+    });
+    expect(screen.getByTestId('editor-playhead-time')).toHaveTextContent('00:10.000');
+
+    // Reach outMs (20.000s) -> loops back to inMs (5.000s)
+    await act(async () => {
+      vfcCallback?.(200, { mediaTime: 20.1 });
+    });
+    expect(video.currentTime).toBeCloseTo(5.0, 2);
+    expect(screen.getByTestId('editor-playhead-time')).toHaveTextContent('00:05.000');
+
+    // Toggle loop OFF -> reaching 21.000s does NOT wrap back to 5.000s
+    await user.click(loopBtn);
+    expect(loopBtn).toHaveAttribute('aria-pressed', 'false');
+    await act(async () => {
+      vfcCallback?.(300, { mediaTime: 21.0 });
+    });
+    expect(screen.getByTestId('editor-playhead-time')).toHaveTextContent('00:21.000');
+  });
+
+  it('restores saved trim and zoomed crop on reopen and supports preview viewport pan/wheel and O shortcut', async () => {
+    const baseCrop = defaultCropRect(1920, 1080);
+    const savedComp = makeComposition({
+      timeline: [{ id: 'seg-1', sourceId: 'src-1', inMs: 7_500, outMs: 18_500 }],
+      layout: {
+        mode: 'fill',
+        crop: { x: 0.25, y: 0.25, w: baseCrop.w / 2, h: 0.5 },
+      },
+    });
+    vi.mocked(commands.getProjectMedia).mockResolvedValue({
+      status: 'ok',
+      data: makeMedia({
+        composition_json: JSON.stringify(savedComp),
+        composition_hash: 'hash-persisted-1',
+      }),
+    });
+
+    const { unmount } = render(
+      <EditorView
+        locale="id"
+        project={makeProject({ status: 'edited', composition_hash: 'hash-persisted-1' })}
+        workspaceRoot={null}
+        onBackHome={vi.fn()}
+        onChangeRange={vi.fn()}
+        onOpenDiagnostics={vi.fn()}
+        onProjectUpdated={vi.fn()}
+      />
+    );
+
+    // Reopen restores exact saved in/out and 2x crop zoom
+    expect(await screen.findByTestId('editor-in-time')).toHaveTextContent('00:07.500');
+    expect(screen.getByTestId('editor-out-time')).toHaveTextContent('00:18.500');
+    expect((screen.getByTestId('crop-zoom-slider') as HTMLInputElement).value).toBe('2');
+
+    // Pan directly on 9:16 preview viewport + wheel zoom
+    const viewport = screen.getByTestId('editor-preview-viewport');
+    fireEvent.mouseDown(viewport, { button: 0, clientX: 120, clientY: 200 });
+    fireEvent.mouseMove(window, { clientX: 140, clientY: 220 });
+    fireEvent.mouseUp(window);
+    fireEvent.wheel(viewport, { deltaY: -100 });
+    expect(
+      Number((screen.getByTestId('crop-zoom-slider') as HTMLInputElement).value)
+    ).toBeGreaterThan(2);
+
+    // O shortcut sets Out at current playhead after stepping +1s
+    fireEvent.keyDown(window, { key: 'ArrowRight', shiftKey: true });
+    fireEvent.keyDown(window, { key: 'o' });
+    expect(screen.getByTestId('editor-out-time')).toHaveTextContent('00:08.500');
+
+    // Unmount simulates app closing cleanly / flushing dirty state
+    unmount();
+    expect(commands.saveComposition).toHaveBeenCalled();
+  });
+
+  it('recovers from WebView2 repeated-frame seeks using rVFC mediaTime seek-and-verify', async () => {
+    const user = userEvent.setup();
+    render(
+      <EditorView
+        locale="id"
+        project={makeProject()}
+        workspaceRoot={null}
+        onBackHome={vi.fn()}
+        onChangeRange={vi.fn()}
+        onOpenDiagnostics={vi.fn()}
+        onProjectUpdated={vi.fn()}
+      />
+    );
+
+    const video = (await screen.findByTestId('editor-video')) as HTMLVideoElement;
+    // Initial playhead is at 5.000s (frame 300 at 60fps). Step +1 frame via button.
+    await user.click(screen.getByTestId('btn-playhead-next-frame'));
+    expect(video.currentTime).toBeGreaterThan(301 / 60);
+    expect(video.currentTime).toBeLessThan(302 / 60);
+
+    // Simulate WebView2 presenting a repeated frame on first rVFC callback (still at 5.000s)
+    const firstSeekTime = video.currentTime;
+    await act(async () => {
+      vfcCallback?.(100, { mediaTime: 5.0 });
+    });
+
+    // Seek-and-verify nudged currentTime forward and re-armed rVFC
+    expect(video.currentTime).toBeGreaterThan(firstSeekTime);
+
+    // Second rVFC callback confirms frame advanced to 5.016667s -> readout updates from mediaTime
+    await act(async () => {
+      vfcCallback?.(116, { mediaTime: 5.0 + 1 / 60 });
+    });
+    expect(screen.getByTestId('editor-playhead-time')).toHaveTextContent('00:05.017');
   });
 });

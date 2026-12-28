@@ -126,17 +126,18 @@ pub fn map_reqwest_error(e: reqwest::Error) -> NetError {
 }
 
 /// Primary owned CDN host for official binary and model artifact distribution (SECURITY §11).
-pub const PRIMARY_CDN_HOST: &str = "cdn.clipperhelper.com";
+pub const PRIMARY_CDN_HOST: &str = "cdn.klypwise.com";
 
 /// Allowlisted hosts for manifest and component artifact downloads.
 /// Includes redirect destinations like release-assets.githubusercontent.com.
 const ALLOWED_HOST_SUFFIXES: &[&str] = &[
-    "clipperhelper.com",
+    "klypwise.com",
     "r2.cloudflarestorage.com",
     "github.com",
     "githubusercontent.com",
     "release-assets.githubusercontent.com",
     "huggingface.co",
+    "hf.co",
 ];
 
 /// Checks if a hostname is permitted strictly under production release rules.
@@ -207,12 +208,23 @@ pub fn validate_download_url(url_str: &str) -> Result<reqwest::Url, NetError> {
 
 /// Creates a hardened `reqwest::Client` with rustls TLS, strict redirect filtering, and timeouts.
 pub fn create_secure_client() -> Result<reqwest::Client, NetError> {
-    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+    #[cfg(debug_assertions)]
+    let allow_loopback = true;
+    #[cfg(not(debug_assertions))]
+    let allow_loopback = false;
+
+    create_secure_client_with_options(allow_loopback)
+}
+
+pub(crate) fn create_secure_client_with_options(
+    allow_loopback: bool,
+) -> Result<reqwest::Client, NetError> {
+    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
         if attempt.previous().len() >= 5 {
             return attempt.error("Too many redirects (max 5)");
         }
         let target_url = attempt.url().as_str();
-        if let Err(err) = validate_download_url(target_url) {
+        if let Err(err) = validate_download_url_internal(target_url, allow_loopback) {
             return attempt.error(format!("Redirect rejected by security guard: {}", err));
         }
         attempt.follow()
@@ -234,7 +246,7 @@ mod tests {
     #[test]
     fn test_host_allowlist_validation() {
         // Valid official hosts
-        assert!(validate_download_url("https://cdn.clipperhelper.com/yt-dlp.zip").is_ok());
+        assert!(validate_download_url("https://cdn.klypwise.com/yt-dlp.zip").is_ok());
         assert!(
             validate_download_url("https://pub-123.r2.cloudflarestorage.com/model.bin").is_ok()
         );
@@ -245,6 +257,10 @@ mod tests {
         assert!(validate_download_url("https://objects.githubusercontent.com/archive.zip").is_ok());
         assert!(validate_download_url(
             "https://huggingface.co/ggerganov/whisper.cpp/raw/main/model.bin"
+        )
+        .is_ok());
+        assert!(validate_download_url(
+            "https://us.aws.cdn.hf.co/repos/ggerganov/whisper.cpp/ggml-base.bin"
         )
         .is_ok());
 
@@ -260,7 +276,7 @@ mod tests {
 
         // Disallowed external HTTP
         assert!(matches!(
-            validate_download_url("http://cdn.clipperhelper.com/manifest.json").unwrap_err(),
+            validate_download_url("http://cdn.klypwise.com/manifest.json").unwrap_err(),
             NetError::HttpsRequired(_)
         ));
 
@@ -297,8 +313,7 @@ mod tests {
 
         // Legitimate CDN and GitHub assets must still be accepted in release
         assert!(
-            validate_download_url_internal("https://cdn.clipperhelper.com/yt-dlp.zip", false)
-                .is_ok()
+            validate_download_url_internal("https://cdn.klypwise.com/yt-dlp.zip", false).is_ok()
         );
         assert!(validate_download_url_internal(
             "https://release-assets.githubusercontent.com/asset.zip",

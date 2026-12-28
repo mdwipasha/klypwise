@@ -1,5 +1,7 @@
 pub mod archive;
+pub mod bundled_manifest;
 pub mod capabilities;
+pub mod captions;
 pub mod commands;
 pub mod composition;
 pub mod crash;
@@ -9,6 +11,7 @@ pub mod diagnostics;
 pub mod download;
 pub mod encoder;
 pub mod eta;
+pub mod export_pipeline;
 pub mod hardware;
 pub mod installer;
 pub mod jobs;
@@ -71,12 +74,15 @@ pub fn create_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::install_component,
             commands::install_all_required_components,
             commands::repair_component,
+            commands::rollback_component_to_bundled,
             commands::retry_quarantined_component,
             commands::verify_component,
             commands::select_custom_data_root,
             commands::use_default_data_root,
             commands::get_settings_overview,
             commands::update_settings,
+            commands::get_about_info,
+            commands::open_beta_guide,
             commands::get_crash_recovery_status,
             commands::dismiss_crash_recovery,
             commands::list_error_events,
@@ -103,6 +109,16 @@ pub fn create_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::save_composition,
             commands::generate_project_thumbnails,
             commands::cancel_project_thumbnails,
+            commands::start_export_job,
+            commands::retry_export_job,
+            commands::open_export_folder,
+            commands::play_exported_file,
+            commands::get_export_output_dir,
+            commands::list_export_jobs,
+            commands::estimate_captions_eta,
+            commands::start_captions_job,
+            commands::get_project_transcript,
+            commands::preview_captions_clip,
             dev_commands::dev_get_system_info,
             dev_commands::dev_reset_workspace,
             dev_commands::dev_run_fake_sidecar,
@@ -121,6 +137,7 @@ pub fn create_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             dev_commands::dev_reset_manifest_sequence_floor,
             dev_commands::dev_set_custom_ffmpeg,
             dev_commands::dev_clear_custom_ffmpeg,
+            dev_commands::dev_import_fixture_project,
         ])
 }
 
@@ -141,12 +158,15 @@ pub fn export_typescript_bindings() -> Result<(), String> {
             commands::install_component,
             commands::install_all_required_components,
             commands::repair_component,
+            commands::rollback_component_to_bundled,
             commands::retry_quarantined_component,
             commands::verify_component,
             commands::select_custom_data_root,
             commands::use_default_data_root,
             commands::get_settings_overview,
             commands::update_settings,
+            commands::get_about_info,
+            commands::open_beta_guide,
             commands::get_crash_recovery_status,
             commands::dismiss_crash_recovery,
             commands::list_error_events,
@@ -173,6 +193,16 @@ pub fn export_typescript_bindings() -> Result<(), String> {
             commands::save_composition,
             commands::generate_project_thumbnails,
             commands::cancel_project_thumbnails,
+            commands::start_export_job,
+            commands::retry_export_job,
+            commands::open_export_folder,
+            commands::play_exported_file,
+            commands::get_export_output_dir,
+            commands::list_export_jobs,
+            commands::estimate_captions_eta,
+            commands::start_captions_job,
+            commands::get_project_transcript,
+            commands::preview_captions_clip,
         ]);
     let bindings_path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/ipc/bindings.ts");
@@ -203,6 +233,7 @@ pub fn export_typescript_bindings() -> Result<(), String> {
             dev_commands::dev_reset_manifest_sequence_floor,
             dev_commands::dev_set_custom_ffmpeg,
             dev_commands::dev_clear_custom_ffmpeg,
+            dev_commands::dev_import_fixture_project,
         ]);
     let dev_bindings_path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/ipc/bindings.dev.ts");
@@ -231,12 +262,15 @@ pub fn create_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::install_component,
             commands::install_all_required_components,
             commands::repair_component,
+            commands::rollback_component_to_bundled,
             commands::retry_quarantined_component,
             commands::verify_component,
             commands::select_custom_data_root,
             commands::use_default_data_root,
             commands::get_settings_overview,
             commands::update_settings,
+            commands::get_about_info,
+            commands::open_beta_guide,
             commands::get_crash_recovery_status,
             commands::dismiss_crash_recovery,
             commands::list_error_events,
@@ -263,6 +297,16 @@ pub fn create_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::save_composition,
             commands::generate_project_thumbnails,
             commands::cancel_project_thumbnails,
+            commands::start_export_job,
+            commands::retry_export_job,
+            commands::open_export_folder,
+            commands::play_exported_file,
+            commands::get_export_output_dir,
+            commands::list_export_jobs,
+            commands::estimate_captions_eta,
+            commands::start_captions_job,
+            commands::get_project_transcript,
+            commands::preview_captions_clip,
         ])
 }
 
@@ -274,7 +318,7 @@ pub fn initialize_workspace_into_app(
     use tauri::Manager;
 
     let root = security::ensure_workspace()?;
-    let db_path = root.join("clipper.db");
+    let db_path = root.join("klypwise.db");
     let store = match store::LocalStore::open(&db_path) {
         Ok(s) => s,
         Err(store::StoreError::CorruptRecovered(name)) => {
@@ -400,7 +444,7 @@ pub fn run() {
     }
 
     init_logging();
-    tracing::info!("Starting ClipperHelper Core");
+    tracing::info!("Starting Klypwise Core");
 
     let specta_builder = create_specta_builder();
 
@@ -426,6 +470,10 @@ pub fn run() {
             app.manage(jobs::JobCoordinator::default());
             app.manage(download::ProbeHandleCache::default());
 
+            if let Ok(res_dir) = app.path().resource_dir() {
+                bundled_manifest::register_process_resource_base_dir(res_dir);
+            }
+
             if let Err(err) = initialize_workspace_into_app(app.handle()) {
                 tracing::error!("Workspace initialization failed: {}", err);
                 let (unreachable, unreachable_path) = match &err {
@@ -447,6 +495,28 @@ pub fn run() {
                         unreachable_root_redacted: unreachable_path,
                     },
                 )));
+            } else if let (Some(ws), Some(store), Some(res_base)) = (
+                app.try_state::<WorkspaceState>(),
+                app.try_state::<store::LocalStore>(),
+                bundled_manifest::resolve_process_resource_base_dir(),
+            ) {
+                let embedded = bundled_manifest::embedded_bundled_manifest();
+                if !embedded.components.is_empty() {
+                    let outcomes = tauri::async_runtime::block_on(
+                        installer::ensure_bundled_components_verified(
+                            &ws.root, &store, &res_base, embedded,
+                        ),
+                    );
+                    for out in outcomes {
+                        if !out.intact {
+                            tracing::warn!(
+                                "Bundled startup verification issue for '{}': {}",
+                                out.component,
+                                out.message
+                            );
+                        }
+                    }
+                }
             }
 
             Ok(())

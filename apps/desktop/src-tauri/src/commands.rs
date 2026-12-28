@@ -19,6 +19,7 @@ use tauri::Manager;
 use tauri_specta::Event;
 use tokio_util::sync::CancellationToken;
 
+use crate::bundled_manifest;
 use crate::capabilities::CapabilityReportView;
 use crate::composition::{
     fps_to_rational, parse_and_validate_composition_for_save, write_project_composition_file,
@@ -52,8 +53,11 @@ use crate::store::{
 use crate::thumbnails::{self, ThumbnailError, ThumbnailManifest};
 use crate::WorkspaceState;
 
-pub const DEFAULT_PRODUCTION_MANIFEST_URL: &str =
-    "https://cdn.clipperhelper.com/manifests/windows-x86_64.json";
+pub const DEFAULT_PRODUCTION_MANIFEST_URL: &str = env!("KLYPWISE_PRODUCTION_MANIFEST_URL");
+pub const BETA_GUIDE_URL: &str = env!("KLYPWISE_BETA_GUIDE_URL");
+pub const APP_BUILD_ID: &str = env!("KLYPWISE_BUILD_ID");
+const EMBEDDED_THIRD_PARTY_NOTICES: &str =
+    include_str!("../resources/notices/THIRD_PARTY_NOTICES.md");
 
 /// Managed state caching the latest verified component manifest in production commands.
 #[derive(Default, Clone)]
@@ -245,6 +249,7 @@ pub struct ComponentsOverview {
     pub manifest_url_config: ManifestUrlConfig,
     pub disk_space: DiskSpaceStatus,
     pub speech_model: SpeechModelState,
+    pub auto_update_check_enabled: bool,
 }
 
 #[derive(Serialize, Deserialize, Type, tauri_specta::Event, Debug, Clone)]
@@ -301,6 +306,7 @@ pub struct SettingsOverview {
     pub data_root_redacted: String,
     pub is_default_data_root: bool,
     pub is_onedrive: bool,
+    pub first_run_notice_accepted: bool,
 }
 
 #[derive(Serialize, Deserialize, Type, Debug, Clone)]
@@ -310,6 +316,33 @@ pub struct SettingsPatch {
     /// otherwise selects an explicit model (`tiny`/`base`/`small-q5_1`/`small`/`medium`).
     pub speech_model_selection: Option<String>,
     pub dismiss_speech_downgrade: Option<bool>,
+    pub first_run_notice_accepted: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Type, Debug, Clone)]
+pub struct AboutComponentItem {
+    pub component: String,
+    pub kind: String,
+    pub version: Option<String>,
+    pub status: String,
+    pub active_source: String,
+}
+
+#[derive(Serialize, Deserialize, Type, Debug, Clone)]
+pub struct AboutInfo {
+    pub app_name: String,
+    pub version: String,
+    pub build_id: String,
+    pub platform: String,
+    pub data_root_redacted: String,
+    pub is_default_data_root: bool,
+    pub beta_guide_url: String,
+    pub manifest_url: String,
+    pub ffmpeg_source_info: String,
+    pub ffmpeg_override_active: bool,
+    pub ffmpeg_override_path_redacted: Option<String>,
+    pub third_party_notices: String,
+    pub components: Vec<AboutComponentItem>,
 }
 
 #[derive(Serialize, Deserialize, Type, Debug, Clone)]
@@ -382,9 +415,9 @@ fn resolve_manifest_urls(override_url: Option<&str>) -> ManifestUrlConfig {
     #[cfg(debug_assertions)]
     let url = {
         // In debug builds, default to the local dev fixture server's real manifest.
-        // Override with CLIPPER_MANIFEST_URL env var or the UI text field.
+        // Override with KLYPWISE_MANIFEST_URL env var or the UI text field.
         let mut resolved = "http://127.0.0.1:8080/real/manifest.json".to_string();
-        if let Ok(env_url) = std::env::var("CLIPPER_MANIFEST_URL") {
+        if let Ok(env_url) = std::env::var("KLYPWISE_MANIFEST_URL") {
             let trimmed = env_url.trim();
             if !trimmed.is_empty() {
                 resolved = trimmed.to_string();
@@ -398,7 +431,13 @@ fn resolve_manifest_urls(override_url: Option<&str>) -> ManifestUrlConfig {
     #[cfg(not(debug_assertions))]
     let url = {
         let _ = override_url;
-        DEFAULT_PRODUCTION_MANIFEST_URL.to_string()
+        // Release builds allow an HTTPS allowlisted KLYPWISE_MANIFEST_URL override (for staging/forks);
+        // UI override remains disabled and non-HTTPS / unallowlisted URLs fall back cleanly.
+        std::env::var("KLYPWISE_MANIFEST_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && crate::net::validate_download_url(s).is_ok())
+            .unwrap_or_else(|| DEFAULT_PRODUCTION_MANIFEST_URL.to_string())
     };
 
     let sig_url = if url.ends_with(".sig") {
@@ -420,7 +459,6 @@ fn required_component_list(speech_state: &SpeechModelState) -> Vec<String> {
         "qjs".to_string(),
         "ffmpeg".to_string(),
         "whisper-cli".to_string(),
-        "ggml-silero-v6.2.0.bin".to_string(),
         speech_state.active_model.manifest_component().to_string(),
     ]
 }
@@ -431,31 +469,38 @@ pub fn compute_preinstall_required_bytes(total_payload_bytes: u64) -> u64 {
     scaled.saturating_add(REQUIRED_DISK_MIN_BUFFER_BYTES)
 }
 
+fn component_satisfied_in_snapshot(
+    diagnostics: &ComponentDiagnosticsSnapshot,
+    component: &str,
+) -> bool {
+    diagnostics.components.iter().any(|c| {
+        c.component == component
+            && c.current_version.is_some()
+            && matches!(
+                c.active_source.as_str(),
+                "bundled" | "downloaded" | "custom"
+            )
+    })
+}
+
 fn compute_disk_status(
     ws_root: &Path,
     manifest_opt: Option<&ComponentManifest>,
-    store: &LocalStore,
+    diagnostics: &ComponentDiagnosticsSnapshot,
     required_names: &[String],
 ) -> DiskSpaceStatus {
     let pending_bytes: u64 = if let Some(m) = manifest_opt {
         m.components
             .iter()
             .filter(|c| required_names.contains(&c.component))
-            .filter(|c| {
-                !store
-                    .get_component_version(&c.component, &c.version)
-                    .ok()
-                    .flatten()
-                    .filter(|r| r.status == "installed" && r.is_current)
-                    .is_some_and(|r| installer::quick_verify_row(ws_root, &r).is_ok())
-            })
+            .filter(|c| !component_satisfied_in_snapshot(diagnostics, &c.component))
             .map(|c| c.size_bytes)
             .sum()
     } else {
         0
     };
 
-    let required_bytes = if pending_bytes > 0 || manifest_opt.is_some() {
+    let required_bytes = if pending_bytes > 0 {
         compute_preinstall_required_bytes(pending_bytes)
     } else {
         REQUIRED_DISK_MIN_BUFFER_BYTES
@@ -515,7 +560,7 @@ fn manifest_overview_from_manifest(
 pub fn get_app_info() -> AppInfo {
     tracing::info!("get_app_info invoked");
     AppInfo {
-        name: "ClipperHelper".to_string(),
+        name: "Klypwise".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         platform: std::env::consts::OS.to_string(),
     }
@@ -588,10 +633,12 @@ pub fn get_components_overview(
         .try_state::<ManifestCacheState>()
         .and_then(|c| c.0.lock().ok().and_then(|g| g.clone()));
 
-    let disk_space = compute_disk_status(&ws_root, cached_manifest.as_ref(), &store, &required);
+    let disk_space =
+        compute_disk_status(&ws_root, cached_manifest.as_ref(), &diagnostics, &required);
     let manifest_overview = cached_manifest
         .as_ref()
         .map(|m| manifest_overview_from_manifest(&ws_root, &store, m));
+    let auto_update_check_enabled = bundled_manifest::auto_component_update_check_enabled(&store);
 
     Ok(ComponentsOverview {
         diagnostics,
@@ -600,6 +647,7 @@ pub fn get_components_overview(
         manifest_url_config: resolve_manifest_urls(override_manifest_url.as_deref()),
         disk_space,
         speech_model,
+        auto_update_check_enabled,
     })
 }
 
@@ -616,17 +664,17 @@ pub async fn fetch_components_manifest(
     #[cfg(debug_assertions)]
     let extra_keys_owned: Option<Vec<manifest::ManifestPublicKey>> = {
         let mut keys = vec![manifest::ManifestPublicKey {
-            kid: "clipper-manifest-dev",
+            kid: "klypwise-manifest-dev",
             public_key_hex: "aaaf48f0cbd01c1f79573f139a5b0401b488ac44e0b103d64dea533b075c997b",
         }];
         let pub_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../.dev-keys/clipper-manifest-dev.pub.hex");
+            .join("../../../.dev-keys/klypwise-manifest-dev.pub.hex");
         if let Ok(raw_hex) = std::fs::read_to_string(pub_path) {
             let trimmed = raw_hex.trim().to_string();
             if trimmed.len() == 64 && !keys.iter().any(|k| k.public_key_hex == trimmed) {
                 let leaked: &'static str = Box::leak(trimmed.into_boxed_str());
                 keys.push(manifest::ManifestPublicKey {
-                    kid: "clipper-manifest-dev",
+                    kid: "klypwise-manifest-dev",
                     public_key_hex: leaked,
                 });
             }
@@ -933,18 +981,20 @@ pub async fn install_all_required_components(
             AppCommandError::simple("E_NET_OFFLINE", msg.clone(), msg)
         })?;
 
+    let resolver = ComponentResolver::new(ws_root.clone(), store.clone(), in_use.clone());
+    let diagnostics = resolver.diagnostics_snapshot().map_err(|e| {
+        let code = e.error_code();
+        let redacted = security::redact_sensitive_text(&e.to_string());
+        record_error(&store, code, "install_all", &redacted, "");
+        AppCommandError::simple(code, e.to_string(), redacted)
+    })?;
+
     let mut pending_entries: Vec<manifest::ComponentManifestEntry> = Vec::new();
     let mut skipped_count = 0u32;
 
     for req_name in &required {
         if let Some(entry) = cache.components.iter().find(|c| &c.component == req_name) {
-            let already_ok = store
-                .get_component_version(&entry.component, &entry.version)
-                .ok()
-                .flatten()
-                .filter(|r| r.status == "installed" && r.is_current)
-                .is_some_and(|r| installer::quick_verify_row(&ws_root, &r).is_ok());
-            if already_ok {
+            if component_satisfied_in_snapshot(&diagnostics, req_name) {
                 skipped_count = skipped_count.saturating_add(1);
             } else {
                 pending_entries.push(entry.clone());
@@ -990,7 +1040,8 @@ pub async fn install_all_required_components(
     })
 }
 
-/// Repairs a missing or quarantined component by re-downloading & verifying from the manifest.
+/// Repairs a missing or quarantined component, preferring the offline bundled seed before falling back
+/// to re-downloading from the cached signed manifest.
 #[tauri::command]
 #[specta::specta]
 pub async fn repair_component(
@@ -999,7 +1050,48 @@ pub async fn repair_component(
     version: Option<String>,
 ) -> Result<VerifyRepairOutcome, AppCommandError> {
     let (ws_root, store, in_use) = deps_from_app(&app)?;
-    let (seq, entry) = get_cached_manifest_entry(&app, &store, &component, version.as_deref())?;
+    let bundled_root = bundled_manifest::resolve_process_resource_base_dir();
+    let bundled_manifest = bundled_manifest::embedded_bundled_manifest();
+
+    // Step 1: Attempt offline repair strictly from bundled seed first (works with 0 network & no manifest cache).
+    let offline_res = installer::repair_component_offline_first(
+        &ws_root,
+        &store,
+        &in_use,
+        &component,
+        bundled_root.as_deref(),
+        bundled_manifest,
+        None,
+        |_| {},
+        None,
+    )
+    .await;
+
+    if let Ok(outcome) = offline_res {
+        return Ok(outcome);
+    }
+
+    // Step 2: Bundled seed is missing or damaged; fall back to cached manifest download only if loaded.
+    let (seq, entry) = get_cached_manifest_entry(&app, &store, &component, version.as_deref())
+        .map_err(|manifest_err| {
+            let err_msg = format!(
+                "Paket bawaan '{}' tidak tersedia atau rusak dan manifest online belum dimuat.",
+                component
+            );
+            record_error(
+                &store,
+                "E_COMPONENT_MISSING",
+                "repair",
+                &format!("{} ({})", err_msg, manifest_err.code),
+                "",
+            );
+            AppCommandError::with_message_key(
+                "E_COMPONENT_MISSING",
+                "errors.component_missing_repair",
+                err_msg.clone(),
+                err_msg,
+            )
+        })?;
     enforce_preinstall_disk_space(&ws_root, &store, std::slice::from_ref(&entry))?;
 
     let app_progress = app.clone();
@@ -1038,6 +1130,33 @@ pub async fn repair_component(
         let msg_key = e.message_key();
         let redacted = security::redact_sensitive_text(&e.to_string());
         record_error_with_key(&store, code, &msg_key, "repair", &redacted, "");
+        AppCommandError::with_message_key(code, msg_key, redacted.clone(), redacted)
+    })
+}
+
+/// Switches a downloaded component back to its bundled seed tier inside `<install_dir>/resources`.
+#[tauri::command]
+#[specta::specta]
+pub fn rollback_component_to_bundled(
+    app: tauri::AppHandle,
+    component: String,
+) -> Result<String, AppCommandError> {
+    let (ws_root, store, _) = deps_from_app(&app)?;
+    let bundled_root = bundled_manifest::resolve_process_resource_base_dir();
+    let bundled_manifest = bundled_manifest::embedded_bundled_manifest();
+    installer::rollback_component_with_bundled(
+        &ws_root,
+        &store,
+        &component,
+        Some("bundled"),
+        bundled_root.as_deref(),
+        bundled_manifest,
+    )
+    .map_err(|e| {
+        let code = e.error_code();
+        let msg_key = e.message_key();
+        let redacted = security::redact_sensitive_text(&e.to_string());
+        record_error_with_key(&store, code, &msg_key, "rollback_to_bundled", &redacted, "");
         AppCommandError::with_message_key(code, msg_key, redacted.clone(), redacted)
     })
 }
@@ -1141,6 +1260,12 @@ fn build_settings_overview(
         .map_err(|e| AppCommandError::simple("E_UNKNOWN", e.to_string(), e.to_string()))?;
     let dr = DataRoot::resolve_active().ok();
 
+    let first_run_notice_accepted = store
+        .get_setting("first_run_notice_accepted")
+        .ok()
+        .flatten()
+        .is_some_and(|v| v == "true");
+
     Ok(SettingsOverview {
         language,
         speech_state,
@@ -1149,7 +1274,32 @@ fn build_settings_overview(
         data_root_redacted: security::redact_sensitive_text(&ws_root.to_string_lossy()),
         is_default_data_root: dr.as_ref().is_none_or(|d| d.is_default),
         is_onedrive: dr.as_ref().is_some_and(|d| d.is_onedrive),
+        first_run_notice_accepted,
     })
+}
+
+fn apply_settings_patch(store: &LocalStore, patch: SettingsPatch) {
+    if let Some(lang) = patch.language {
+        if lang == "id" || lang == "en" {
+            let _ = store.set_setting("language", &lang);
+        }
+    }
+    if let Some(sel) = patch.speech_model_selection {
+        if sel == "auto" {
+            let _ = speech::set_speech_model_preference(store, None);
+        } else if let Some(model) = SpeechModel::from_str_id(&sel) {
+            let _ = speech::set_speech_model_preference(store, Some(model));
+        }
+    }
+    if patch.dismiss_speech_downgrade == Some(true) {
+        let _ = speech::dismiss_speech_downgrade_suggestion(store);
+    }
+    if let Some(accepted) = patch.first_run_notice_accepted {
+        let _ = store.set_setting(
+            "first_run_notice_accepted",
+            if accepted { "true" } else { "false" },
+        );
+    }
 }
 
 /// Returns current settings, speech-model state, passive encoder chain status, and hardware summary.
@@ -1160,7 +1310,7 @@ pub fn get_settings_overview(app: tauri::AppHandle) -> Result<SettingsOverview, 
     build_settings_overview(&ws_root, &store)
 }
 
-/// Persists non-sensitive settings updates (language, speech model preference, banner dismissal).
+/// Persists non-sensitive settings updates (language, speech model preference, banner dismissal, notice acceptance).
 #[tauri::command]
 #[specta::specta]
 pub fn update_settings(
@@ -1168,24 +1318,158 @@ pub fn update_settings(
     patch: SettingsPatch,
 ) -> Result<SettingsOverview, AppCommandError> {
     let (ws_root, store, _) = deps_from_app(&app)?;
-
-    if let Some(lang) = patch.language {
-        if lang == "id" || lang == "en" {
-            let _ = store.set_setting("language", &lang);
-        }
-    }
-    if let Some(sel) = patch.speech_model_selection {
-        if sel == "auto" {
-            let _ = speech::set_speech_model_preference(&store, None);
-        } else if let Some(model) = SpeechModel::from_str_id(&sel) {
-            let _ = speech::set_speech_model_preference(&store, Some(model));
-        }
-    }
-    if patch.dismiss_speech_downgrade == Some(true) {
-        let _ = speech::dismiss_speech_downgrade_suggestion(&store);
-    }
-
+    apply_settings_patch(&store, patch);
     build_settings_overview(&ws_root, &store)
+}
+
+fn load_bundled_third_party_notices(app: &tauri::AppHandle) -> String {
+    use tauri::Manager;
+    for rel in [
+        "licenses/THIRD_PARTY_NOTICES.md",
+        "resources/licenses/THIRD_PARTY_NOTICES.md",
+        "resources/notices/THIRD_PARTY_NOTICES.md",
+    ] {
+        if let Ok(path) = app
+            .path()
+            .resolve(rel, tauri::path::BaseDirectory::Resource)
+        {
+            if let Ok(content) = std::fs::read_to_string(&path) {
+                if !content.trim().is_empty() {
+                    return content;
+                }
+            }
+        }
+    }
+    if let Some(base) = bundled_manifest::resolve_process_resource_base_dir() {
+        for rel in [
+            "licenses/THIRD_PARTY_NOTICES.md",
+            "resources/licenses/THIRD_PARTY_NOTICES.md",
+        ] {
+            if let Ok(content) = std::fs::read_to_string(base.join(rel)) {
+                if !content.trim().is_empty() {
+                    return content;
+                }
+            }
+        }
+    }
+    EMBEDDED_THIRD_PARTY_NOTICES.to_string()
+}
+
+fn build_about_info_inner(
+    ws_root: &Path,
+    store: &LocalStore,
+    in_use: &InUseRegistry,
+    third_party_notices: String,
+) -> Result<AboutInfo, AppCommandError> {
+    let resolver = ComponentResolver::new(ws_root.to_path_buf(), store.clone(), in_use.clone());
+    let diagnostics = resolver.diagnostics_snapshot().map_err(|e| {
+        let code = e.error_code();
+        let redacted = security::redact_sensitive_text(&e.to_string());
+        AppCommandError::simple(code, e.to_string(), redacted)
+    })?;
+
+    let dr = DataRoot::resolve_active().ok();
+    let hw = hardware::probe_hardware_profile();
+    let speech_model = speech::resolve_speech_model_state(store, hw.ram_bytes_u64())
+        .map_err(|e| AppCommandError::simple("E_UNKNOWN", e.to_string(), e.to_string()))?;
+    let required = required_component_list(&speech_model);
+
+    let mut by_name: std::collections::BTreeMap<String, AboutComponentItem> =
+        std::collections::BTreeMap::new();
+    for req in &required {
+        let kind = if req.starts_with("ggml-") || req.starts_with("silero") {
+            "model"
+        } else {
+            "bin"
+        };
+        by_name.insert(
+            req.clone(),
+            AboutComponentItem {
+                component: req.clone(),
+                kind: kind.to_string(),
+                version: None,
+                status: "missing".to_string(),
+                active_source: "none".to_string(),
+            },
+        );
+    }
+    for c in diagnostics.components {
+        let status = c
+            .versions
+            .iter()
+            .find(|v| c.current_version.as_deref() == Some(v.version.as_str()))
+            .map(|v| v.status.clone())
+            .unwrap_or_else(|| {
+                if c.current_version.is_some() {
+                    "installed".to_string()
+                } else {
+                    "missing".to_string()
+                }
+            });
+        by_name.insert(
+            c.component.clone(),
+            AboutComponentItem {
+                component: c.component,
+                kind: c.kind,
+                version: c.current_version,
+                status,
+                active_source: c.active_source,
+            },
+        );
+    }
+    let components: Vec<AboutComponentItem> = by_name.into_values().collect();
+
+    let manifest_origin = DEFAULT_PRODUCTION_MANIFEST_URL
+        .split("/releases/")
+        .next()
+        .unwrap_or("https://github.com/mdwipasha/klypwise-releases");
+
+    let ffmpeg_source_info = format!(
+        "Klypwise menyertakan build shared FFmpeg berlisensi LGPLv3 (BtbN FFmpeg-Builds, tanpa komponen GPL/nonfree) \
+beserta teks lisensi, informasi build, dan penawaran kode sumber di folder licenses/ di samping berkas aplikasi, \
+serta menayangkan mirror arsip kode sumber dan biner di {}. \
+Sesuai hak modifikasi LGPLv3 §6, Anda dapat menguji atau mengganti biner FFmpeg melalui variabel lingkungan KLYPWISE_FFMPEG_PATH (prioritas tertinggi).",
+        manifest_origin
+    );
+
+    Ok(AboutInfo {
+        app_name: "Klypwise".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        build_id: APP_BUILD_ID.to_string(),
+        platform: std::env::consts::OS.to_string(),
+        data_root_redacted: security::redact_sensitive_text(&ws_root.to_string_lossy()),
+        is_default_data_root: dr.as_ref().is_none_or(|d| d.is_default),
+        beta_guide_url: BETA_GUIDE_URL.to_string(),
+        manifest_url: DEFAULT_PRODUCTION_MANIFEST_URL.to_string(),
+        ffmpeg_source_info,
+        ffmpeg_override_active: diagnostics.custom_ffmpeg.enabled,
+        ffmpeg_override_path_redacted: diagnostics.custom_ffmpeg.redacted_path,
+        third_party_notices,
+        components,
+    })
+}
+
+/// Returns application metadata, build ID, component versions, FFmpeg LGPLv3 source info, and bundled third-party notices.
+#[tauri::command]
+#[specta::specta]
+pub fn get_about_info(app: tauri::AppHandle) -> Result<AboutInfo, AppCommandError> {
+    let (ws_root, store, in_use) = deps_from_app(&app)?;
+    let notices = load_bundled_third_party_notices(&app);
+    build_about_info_inner(&ws_root, &store, &in_use, notices)
+}
+
+/// Opens the configured public Beta Guide URL in the system default browser.
+#[tauri::command]
+#[specta::specta]
+pub fn open_beta_guide(app: tauri::AppHandle) -> Result<(), AppCommandError> {
+    use tauri_plugin_opener::OpenerExt;
+
+    app.opener()
+        .open_url(BETA_GUIDE_URL, None::<&str>)
+        .map_err(|e| {
+            let msg = security::redact_sensitive_text(&e.to_string());
+            AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+        })
 }
 
 /// Returns whether the previous run exited cleanly or crashed.
@@ -1697,7 +1981,7 @@ pub fn update_project_range(
 #[specta::specta]
 pub fn get_preview_config() -> PreviewConfigResponse {
     #[cfg(debug_assertions)]
-    let bridge_url = std::env::var("CLIPPER_BRIDGE_URL")
+    let bridge_url = std::env::var("KLYPWISE_BRIDGE_URL")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -2063,6 +2347,767 @@ pub fn retry_job(app: tauri::AppHandle, job_id: String) -> Result<JobRecord, App
     Ok(job)
 }
 
+// ---------------------------------------------------------------------------
+// Export pipeline commands (M1.7)
+// ---------------------------------------------------------------------------
+
+/// Default export output directory: `%USERPROFILE%\Videos\Klypwise`.
+fn default_export_output_dir() -> Result<PathBuf, AppCommandError> {
+    let user_profile = std::env::var("USERPROFILE").map_err(|_| {
+        AppCommandError::simple(
+            "E_RENDER_FAILED",
+            "Gagal menemukan folder pengguna.".to_string(),
+            "USERPROFILE env var not set".to_string(),
+        )
+    })?;
+    let videos_dir = PathBuf::from(user_profile).join("Videos");
+    if !videos_dir.is_dir() {
+        // Fallback: try USERPROFILE directly if Videos doesn't exist
+        tracing::warn!("Videos directory not found, will create under USERPROFILE\\Videos");
+    }
+    Ok(videos_dir.join("Klypwise"))
+}
+
+/// Starts an export job for `project_id`. Returns the `JobRecord` synchronously;
+/// the render runs in a background task emitting `JobEventPayload` events.
+#[tauri::command]
+#[specta::specta]
+pub fn start_export_job(
+    app: tauri::AppHandle,
+    project_id: String,
+    output_dir: Option<String>,
+) -> Result<JobRecord, AppCommandError> {
+    use crate::composition::canonicalize_and_hash;
+    use crate::jobs::compute_export_idempotency_key;
+
+    let (ws_root, store, _) = deps_from_app(&app)?;
+    let coordinator = app
+        .try_state::<JobCoordinator>()
+        .map(|s| (*s).clone())
+        .unwrap_or_default();
+
+    // 1. Load project
+    let project = ProjectRepo::new(&store)
+        .get(&project_id)
+        .map_err(|e| AppCommandError::simple("E_UNKNOWN", e.to_string(), e.to_string()))?
+        .ok_or_else(|| {
+            AppCommandError::simple(
+                "E_UNKNOWN",
+                "Proyek tidak ditemukan.".to_string(),
+                "Project not found for start_export_job".to_string(),
+            )
+        })?;
+
+    // 2. Load and validate composition
+    let comp_json = load_project_composition_string(&ws_root, &store, &project)?;
+    let composition: CompositionV1 = serde_json::from_str(&comp_json).map_err(|e| {
+        AppCommandError::simple(
+            "E_RENDER_FAILED",
+            "Komposisi tidak valid.".to_string(),
+            format!("Failed to parse composition: {}", e),
+        )
+    })?;
+    let (_, comp_hash) = canonicalize_and_hash(&composition).map_err(|e| {
+        AppCommandError::simple(
+            "E_RENDER_FAILED",
+            "Gagal memproses komposisi.".to_string(),
+            format!("canonicalize_and_hash failed: {}", e),
+        )
+    })?;
+
+    // 3. Determine output directory
+    let resolved_output_dir = match output_dir {
+        Some(ref dir) if !dir.trim().is_empty() => {
+            let p = PathBuf::from(dir.trim());
+            // Basic validation: must be absolute
+            if !p.is_absolute() {
+                return Err(AppCommandError::simple(
+                    "E_RENDER_FAILED",
+                    "Folder output harus berupa path absolut.".to_string(),
+                    "Output dir must be absolute".to_string(),
+                ));
+            }
+            p
+        }
+        _ => default_export_output_dir()?,
+    };
+
+    // 4. Verify source exists in composition
+    let _source = composition.sources.first().ok_or_else(|| {
+        AppCommandError::simple(
+            "E_RENDER_FAILED",
+            "Tidak ada sumber dalam komposisi.".to_string(),
+            "No sources in composition".to_string(),
+        )
+    })?;
+    // Assume audio present (the composition would indicate no-audio if needed)
+    let source_has_audio = true;
+
+    // 5. Begin export job via coordinator
+    let idempotency_key = compute_export_idempotency_key(&project.id, &comp_hash);
+    let disposition = coordinator
+        .begin_export(&store, &project.id, &idempotency_key)
+        .map_err(|e| {
+            let code = e.error_code();
+            let msg = security::redact_sensitive_text(&e.to_string());
+            AppCommandError::simple(code, msg.clone(), msg)
+        })?;
+
+    match disposition {
+        StartJobDisposition::ReusedExisting { job } => Ok(job),
+        StartJobDisposition::Started { job, token } => {
+            spawn_export_pipeline_task(
+                &app,
+                ws_root,
+                store,
+                coordinator,
+                job.clone(),
+                project,
+                composition,
+                comp_hash,
+                resolved_output_dir,
+                source_has_audio,
+                token,
+            );
+            Ok(job)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_export_pipeline_task(
+    app: &tauri::AppHandle,
+    ws_root: PathBuf,
+    store: LocalStore,
+    coordinator: JobCoordinator,
+    job: JobRecord,
+    project: ProjectRecord,
+    composition: CompositionV1,
+    composition_hash: String,
+    output_dir: PathBuf,
+    source_has_audio: bool,
+    cancel_token: CancellationToken,
+) {
+    use crate::export_pipeline::{execute_export_job, ExportRunParams, FakeTicketProvider};
+
+    let app_handle = app.clone();
+    let hw_profile = hardware::probe_hardware_profile();
+    let device_profile = hw_profile.device_profile_key();
+
+    tauri::async_runtime::spawn(async move {
+        let sink: Arc<dyn Fn(JobEventPayload) + Send + Sync> = Arc::new(move |payload| {
+            let _ = payload.emit(&app_handle);
+        });
+        let _ = execute_export_job(ExportRunParams {
+            ws_root,
+            store,
+            coordinator,
+            job,
+            project,
+            composition,
+            composition_hash,
+            hw_profile,
+            device_profile,
+            output_dir,
+            free_space_override: None,
+            cancel_token,
+            event_sink: sink,
+            extra_sidecar_env: Vec::new(),
+            ticket_provider: Box::new(FakeTicketProvider),
+            source_has_audio,
+        })
+        .await;
+    });
+}
+
+/// Retries a failed/cancelled/interrupted export job.
+#[tauri::command]
+#[specta::specta]
+pub fn retry_export_job(
+    app: tauri::AppHandle,
+    job_id: String,
+) -> Result<JobRecord, AppCommandError> {
+    use crate::composition::canonicalize_and_hash;
+
+    let (ws_root, store, _) = deps_from_app(&app)?;
+    let coordinator = app
+        .try_state::<JobCoordinator>()
+        .map(|s| (*s).clone())
+        .unwrap_or_default();
+
+    let (job, token) = coordinator.retry_export(&store, &job_id).map_err(|e| {
+        let msg = security::redact_sensitive_text(&e.to_string());
+        AppCommandError::simple(e.error_code(), msg.clone(), msg)
+    })?;
+
+    let project = ProjectRepo::new(&store)
+        .get(&job.project_id)
+        .map_err(|e| AppCommandError::simple("E_UNKNOWN", e.to_string(), e.to_string()))?
+        .ok_or_else(|| {
+            AppCommandError::simple(
+                "E_UNKNOWN",
+                "Proyek tidak ditemukan untuk mengulangi ekspor.".to_string(),
+                "Project not found for retry_export_job".to_string(),
+            )
+        })?;
+
+    let comp_json = load_project_composition_string(&ws_root, &store, &project)?;
+    let composition: CompositionV1 = serde_json::from_str(&comp_json).map_err(|e| {
+        AppCommandError::simple(
+            "E_RENDER_FAILED",
+            "Komposisi tidak valid.".to_string(),
+            format!("Failed to parse composition for retry: {}", e),
+        )
+    })?;
+    let (_, comp_hash) = canonicalize_and_hash(&composition).map_err(|e| {
+        AppCommandError::simple(
+            "E_RENDER_FAILED",
+            "Gagal memproses komposisi.".to_string(),
+            format!("canonicalize_and_hash failed: {}", e),
+        )
+    })?;
+
+    let output_dir = default_export_output_dir()?;
+
+    spawn_export_pipeline_task(
+        &app,
+        ws_root,
+        store,
+        coordinator,
+        job.clone(),
+        project,
+        composition,
+        comp_hash,
+        output_dir,
+        true, // assume audio present
+        token,
+    );
+    Ok(job)
+}
+
+/// Opens the export output folder in Windows Explorer.
+/// Restricted to the configured output directory only (AGENTS.md §7: validated input).
+#[tauri::command]
+#[specta::specta]
+pub fn open_export_folder(
+    app: tauri::AppHandle,
+    folder_path: String,
+) -> Result<(), AppCommandError> {
+    use tauri_plugin_opener::OpenerExt;
+
+    let requested = PathBuf::from(&folder_path);
+    let allowed = default_export_output_dir()?;
+
+    // Validate: must be the configured output dir or a child of it
+    let canonical_requested = std::fs::canonicalize(&requested).unwrap_or(requested.clone());
+    let canonical_allowed = std::fs::canonicalize(&allowed).unwrap_or(allowed.clone());
+    if !canonical_requested.starts_with(&canonical_allowed) {
+        return Err(AppCommandError::simple(
+            "E_UNKNOWN",
+            "Folder tidak diizinkan.".to_string(),
+            format!(
+                "Requested folder not under allowed output dir: {}",
+                security::redact_sensitive_text(&folder_path)
+            ),
+        ));
+    }
+
+    if !requested.is_dir() {
+        let _ = std::fs::create_dir_all(&requested);
+    }
+
+    app.opener()
+        .open_path(requested.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| {
+            AppCommandError::simple(
+                "E_UNKNOWN",
+                format!("Gagal membuka folder: {}", e),
+                security::redact_sensitive_text(&e.to_string()),
+            )
+        })
+}
+
+/// Opens the exported file in the user's default video player.
+/// Restricted to files inside the configured export output directory (AGENTS.md §7).
+#[tauri::command]
+#[specta::specta]
+pub fn play_exported_file(app: tauri::AppHandle, file_path: String) -> Result<(), AppCommandError> {
+    use tauri_plugin_opener::OpenerExt;
+
+    let requested = PathBuf::from(&file_path);
+    let allowed = default_export_output_dir()?;
+
+    // Validate: must be inside the allowed output dir
+    let canonical_requested = std::fs::canonicalize(&requested).unwrap_or(requested.clone());
+    let canonical_allowed = std::fs::canonicalize(&allowed).unwrap_or(allowed.clone());
+    if !canonical_requested.starts_with(&canonical_allowed) {
+        return Err(AppCommandError::simple(
+            "E_UNKNOWN",
+            "File tidak diizinkan untuk dibuka.".to_string(),
+            format!(
+                "Requested file not under allowed output dir: {}",
+                security::redact_sensitive_text(&file_path)
+            ),
+        ));
+    }
+
+    if !requested.is_file() {
+        return Err(AppCommandError::simple(
+            "E_UNKNOWN",
+            "File ekspor tidak ditemukan.".to_string(),
+            "Exported file does not exist".to_string(),
+        ));
+    }
+
+    app.opener()
+        .open_path(requested.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| {
+            AppCommandError::simple(
+                "E_UNKNOWN",
+                format!("Gagal membuka file: {}", e),
+                security::redact_sensitive_text(&e.to_string()),
+            )
+        })
+}
+
+/// Returns the default export output directory path.
+#[tauri::command]
+#[specta::specta]
+pub fn get_export_output_dir() -> Result<String, AppCommandError> {
+    let dir = default_export_output_dir()?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+/// Lists export jobs for a project (filtered by kind = "export").
+#[tauri::command]
+#[specta::specta]
+pub fn list_export_jobs(
+    app: tauri::AppHandle,
+    project_id: String,
+) -> Result<Vec<JobRecord>, AppCommandError> {
+    let (_, store, _) = deps_from_app(&app)?;
+    let repo = JobRepo::new(&store);
+    let all = repo.list_for_project(&project_id, 50).map_err(|e| {
+        let msg = security::redact_sensitive_text(&e.to_string());
+        AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+    })?;
+    Ok(all.into_iter().filter(|j| j.kind == "export").collect())
+}
+
+/// Estimates pre-start caption transcription ETA range for the saved composition's timeline.
+#[tauri::command]
+#[specta::specta]
+pub fn estimate_captions_eta(
+    app: tauri::AppHandle,
+    project_id: String,
+    clip_duration_secs: Option<f64>,
+) -> Result<crate::captions::CaptionsEtaPreview, AppCommandError> {
+    let (ws_root, store, _) = deps_from_app(&app)?;
+    let hw_profile = hardware::probe_hardware_profile();
+    let device_profile = hw_profile.device_profile_key();
+    let speech_state =
+        crate::speech::resolve_speech_model_state(&store, hw_profile.ram_bytes_u64()).map_err(
+            |e| {
+                let msg = security::redact_sensitive_text(&e.to_string());
+                AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+            },
+        )?;
+
+    let audio_secs = if let Some(explicit) = clip_duration_secs {
+        explicit.max(1.0)
+    } else if let Ok(Some(proj)) = ProjectRepo::new(&store).get(&project_id) {
+        if let Ok(comp_json) = load_project_composition_string(&ws_root, &store, &proj) {
+            if let Ok(comp) = serde_json::from_str::<CompositionV1>(&comp_json) {
+                let total_ms: u64 = comp
+                    .timeline
+                    .iter()
+                    .map(|s| s.out_ms.saturating_sub(s.in_ms) as u64)
+                    .sum();
+                (total_ms as f64 / 1000.0).max(1.0)
+            } else {
+                30.0
+            }
+        } else {
+            30.0
+        }
+    } else {
+        30.0
+    };
+
+    Ok(crate::captions::estimate_captions_pre_start_eta(
+        &store,
+        &device_profile,
+        speech_state.active_model,
+        audio_secs,
+    ))
+}
+
+/// Starts (or idempotently reuses) the local whisper.cpp captions pipeline job for `project_id`.
+#[tauri::command]
+#[specta::specta]
+pub fn start_captions_job(
+    app: tauri::AppHandle,
+    project_id: String,
+    language: Option<String>,
+) -> Result<JobRecord, AppCommandError> {
+    let (ws_root, store, _) = deps_from_app(&app)?;
+    let coordinator = app
+        .try_state::<JobCoordinator>()
+        .map(|s| (*s).clone())
+        .unwrap_or_default();
+
+    let project = ProjectRepo::new(&store)
+        .get(&project_id)
+        .map_err(|e| AppCommandError::simple("E_UNKNOWN", e.to_string(), e.to_string()))?
+        .ok_or_else(|| {
+            AppCommandError::simple(
+                "E_UNKNOWN",
+                "Proyek tidak ditemukan.".to_string(),
+                "Project not found for start_captions_job".to_string(),
+            )
+        })?;
+
+    let comp_json = load_project_composition_string(&ws_root, &store, &project)?;
+    let mut composition: CompositionV1 = serde_json::from_str(&comp_json).map_err(|e| {
+        AppCommandError::simple(
+            "E_TRANSCRIBE_FAILED",
+            "Komposisi tidak valid.".to_string(),
+            format!("Failed to parse composition: {}", e),
+        )
+    })?;
+    if let Some(ref lang) = language {
+        composition.captions.language =
+            crate::captions::normalize_whisper_language(lang).to_string();
+    }
+
+    let hw_profile = hardware::probe_hardware_profile();
+    let device_profile = hw_profile.device_profile_key();
+    let speech_state =
+        crate::speech::resolve_speech_model_state(&store, hw_profile.ram_bytes_u64()).map_err(
+            |e| {
+                let msg = security::redact_sensitive_text(&e.to_string());
+                AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+            },
+        )?;
+
+    let timeline_sig = crate::captions::compute_timeline_signature(&composition);
+    let idempotency_key = crate::jobs::compute_captions_idempotency_key(
+        &project.id,
+        &timeline_sig,
+        speech_state.active_model.as_str(),
+        &composition.captions.language,
+    );
+
+    let disposition = coordinator
+        .begin_captions(&store, &project.id, &idempotency_key)
+        .map_err(|e| {
+            let msg = security::redact_sensitive_text(&e.to_string());
+            AppCommandError::simple(e.error_code(), msg.clone(), msg)
+        })?;
+
+    match disposition {
+        StartJobDisposition::ReusedExisting { job } => Ok(job),
+        StartJobDisposition::Started { job, token } => {
+            let app_handle = app.clone();
+            let job_clone = job.clone();
+            tauri::async_runtime::spawn(async move {
+                let sink: Arc<dyn Fn(JobEventPayload) + Send + Sync> = Arc::new(move |payload| {
+                    let _ = payload.emit(&app_handle);
+                });
+                let _ = crate::captions::execute_captions_job(crate::captions::CaptionsRunParams {
+                    ws_root,
+                    store,
+                    coordinator,
+                    job: job_clone,
+                    project,
+                    composition,
+                    hw_profile,
+                    device_profile,
+                    cancel_token: token,
+                    event_sink: sink,
+                    extra_sidecar_env: Vec::new(),
+                    stall_timeout_override: None,
+                })
+                .await;
+            });
+            Ok(job)
+        }
+    }
+}
+
+/// Loads the latest cached `SourceTranscript` (SOURCE-timeline words + coverage) for `project_id`.
+#[tauri::command]
+#[specta::specta]
+pub fn get_project_transcript(
+    app: tauri::AppHandle,
+    project_id: String,
+) -> Result<Option<crate::captions::SourceTranscript>, AppCommandError> {
+    let (ws_root, store, _) = deps_from_app(&app)?;
+    crate::captions::load_project_transcript(&ws_root, &store, &project_id).map_err(|e| {
+        let msg = security::redact_sensitive_text(&e.to_string());
+        AppCommandError::simple(e.error_code(), msg.clone(), msg)
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewCaptionsClipOutcome {
+    pub rel_path: String,
+    pub abs_path: String,
+    pub start_ms: u32,
+    pub duration_ms: u32,
+    pub encoder_used: String,
+}
+
+/// Renders a 5-second accurate preview MP4 using the real `render.rs` + FFmpeg + `ass` pipeline
+/// ("Pratinjau akurat" in CaptionPanel) so users can inspect exact libass typography, safe zones,
+/// and DTW/phrase animation parity before running a full export.
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_captions_clip(
+    app: tauri::AppHandle,
+    project_id: String,
+    composition_json: String,
+    start_output_ms: Option<u32>,
+) -> Result<PreviewCaptionsClipOutcome, AppCommandError> {
+    use sha2::{Digest, Sha256};
+
+    let (ws_root, store, _) = deps_from_app(&app)?;
+    let cfg = get_preview_config();
+
+    let existing = ProjectRepo::new(&store)
+        .get(&project_id)
+        .map_err(|e| AppCommandError::simple("E_UNKNOWN", e.to_string(), e.to_string()))?
+        .ok_or_else(|| {
+            AppCommandError::simple(
+                "E_UNKNOWN",
+                "Proyek tidak ditemukan.".to_string(),
+                "Project not found for preview_captions_clip".to_string(),
+            )
+        })?;
+
+    let (mut comp, _, _) = parse_and_validate_composition_for_save(
+        &existing.id,
+        &composition_json,
+        cfg.max_range_seconds,
+    )
+    .map_err(|e| {
+        let msg = security::redact_sensitive_text(&e.detail());
+        AppCommandError::simple(e.code(), e.to_string(), msg)
+    })?;
+
+    let prev_json = load_project_composition_string(&ws_root, &store, &existing)?;
+    let prev_comp: CompositionV1 = serde_json::from_str(&prev_json).map_err(|e| {
+        AppCommandError::simple("E_TEMPLATE_INVALID", "Komposisi rusak.", e.to_string())
+    })?;
+    if comp.sources != prev_comp.sources {
+        return Err(AppCommandError::simple(
+            "E_TEMPLATE_INVALID",
+            "Daftar sumber media proyek tidak valid.",
+            "Sources mismatch in preview_captions_clip",
+        ));
+    }
+
+    let seg = comp.timeline.first().cloned().ok_or_else(|| {
+        AppCommandError::simple(
+            "E_RANGE_INVALID",
+            "Timeline kosong untuk pratinjau.",
+            "Empty timeline in preview_captions_clip",
+        )
+    })?;
+
+    let src = comp.sources.first().ok_or_else(|| {
+        AppCommandError::simple(
+            "E_RENDER_FAILED",
+            "Sumber media tidak ditemukan.",
+            "No source in composition",
+        )
+    })?;
+    let source_abs =
+        security::resolve_workspace_path_with_root(&ws_root, &src.path).map_err(|e| {
+            AppCommandError::simple(
+                "E_RENDER_FAILED",
+                "Path sumber tidak valid.",
+                security::redact_sensitive_text(&e.to_string()),
+            )
+        })?;
+    if !source_abs.is_file() {
+        return Err(AppCommandError::simple(
+            "E_RENDER_FAILED",
+            "File video sumber tidak tersedia; unduh ulang terlebih dahulu.",
+            "Source video missing on disk",
+        ));
+    }
+
+    let seg_len = seg.out_ms.saturating_sub(seg.in_ms);
+    let win_len = seg_len.clamp(500, 5_000);
+    let req_out_start = start_output_ms
+        .unwrap_or(0)
+        .min(seg_len.saturating_sub(win_len));
+    let win_src_in = seg.in_ms.saturating_add(req_out_start);
+    let win_src_out = win_src_in.saturating_add(win_len).min(seg.out_ms);
+    let actual_dur_ms = win_src_out.saturating_sub(win_src_in).max(500);
+
+    // Slice output-timeline words overlapping `[req_out_start, req_out_start + actual_dur_ms]`
+    let win_start_f = req_out_start as f64;
+    let win_end_f = (req_out_start + actual_dur_ms) as f64;
+    let mut sliced_words = Vec::new();
+    for w in &comp.captions.words {
+        if w.t1 < win_start_f || w.t0 > win_end_f {
+            continue;
+        }
+        let mut sw = w.clone();
+        sw.t0 = (w.t0 - win_start_f).max(0.0);
+        sw.t1 = (w.t1 - win_start_f)
+            .min(actual_dur_ms as f64)
+            .max(sw.t0 + 20.0);
+        sliced_words.push(sw);
+    }
+    comp.timeline = vec![crate::composition::TimelineSegment {
+        id: seg.id,
+        source_id: seg.source_id,
+        in_ms: win_src_in,
+        out_ms: win_src_out,
+    }];
+    comp.captions.words = sliced_words;
+
+    let fonts_dir = crate::render::resolve_bundled_fonts_dir(None)
+        .map_err(|e| AppCommandError::simple("E_RENDER_FAILED", e.to_string(), e.to_string()))?;
+
+    let mut hasher = Sha256::new();
+    let hash_input = format!(
+        "{}|{}|{}|{}",
+        serde_json::to_string(&comp).unwrap_or_default(),
+        win_src_in,
+        win_src_out,
+        comp.captions.enabled
+    );
+    hasher.update(hash_input.as_bytes());
+    let key = &hex::encode(hasher.finalize())[..12];
+
+    let rel_dir = format!("cache/previews/{}", project_id);
+    let rel_mp4 = format!("{}/caption_preview_{}.mp4", rel_dir, key);
+    let abs_mp4 = security::resolve_workspace_path_with_root(&ws_root, &rel_mp4).map_err(|e| {
+        AppCommandError::simple(
+            "E_RENDER_FAILED",
+            "Path pratinjau tidak valid.",
+            security::redact_sensitive_text(&e.to_string()),
+        )
+    })?;
+    if let Some(parent) = abs_mp4.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    if abs_mp4.is_file() {
+        return Ok(PreviewCaptionsClipOutcome {
+            rel_path: rel_mp4,
+            abs_path: abs_mp4.to_string_lossy().to_string(),
+            start_ms: req_out_start,
+            duration_ms: actual_dur_ms,
+            encoder_used: "cached".to_string(),
+        });
+    }
+
+    let burn_in = if comp.captions.enabled && !comp.captions.words.is_empty() {
+        let ass_script = crate::render::generate_ass_script(&comp, &fonts_dir).map_err(|e| {
+            AppCommandError::simple("E_RENDER_FAILED", e.to_string(), e.to_string())
+        })?;
+        let abs_ass = abs_mp4.with_extension("ass");
+        std::fs::write(&abs_ass, ass_script.as_bytes()).map_err(|e| {
+            AppCommandError::simple(
+                "E_RENDER_FAILED",
+                "Gagal menulis ASS pratinjau.",
+                e.to_string(),
+            )
+        })?;
+        Some(crate::render::CaptionBurnIn {
+            ass_path: abs_ass,
+            fonts_dir: fonts_dir.clone(),
+        })
+    } else {
+        None
+    };
+
+    let resolver = ComponentResolver::new(ws_root.clone(), store.clone(), Default::default());
+    let ffmpeg = resolver
+        .resolve_executable("ffmpeg", "ffmpeg.exe")
+        .map_err(|e| {
+            AppCommandError::simple(
+                "E_COMPONENT_MISSING",
+                "FFmpeg belum terpasang untuk membuat pratinjau akurat.",
+                e.to_string(),
+            )
+        })?;
+
+    let hw_profile = hardware::probe_hardware_profile();
+    let enc_plan = crate::encoder::ordered_encoder_candidates(&store, &hw_profile);
+    let tmp_mp4 = abs_mp4.with_extension("mp4.tmp");
+    let supervisor = crate::sidecars::SidecarSupervisor::new();
+    let mut chosen_encoder = String::new();
+    let mut last_err = String::new();
+
+    for enc in enc_plan.candidates {
+        let plan = crate::render::build_ffmpeg_args_with_captions(
+            &comp,
+            enc,
+            crate::render::ExportPreset::SmallFile,
+            &source_abs,
+            &tmp_mp4,
+            true,
+            None,
+            burn_in.as_ref(),
+        )
+        .map_err(|e| AppCommandError::simple("E_RENDER_FAILED", e.to_string(), e.to_string()))?;
+
+        let spec =
+            crate::sidecars::create_component_spec("ffmpeg", &ffmpeg.path, &plan.args, &ws_root)
+                .map_err(|e| {
+                    AppCommandError::simple("E_RENDER_FAILED", e.to_string(), e.to_string())
+                })?;
+
+        match supervisor.run_to_completion(&spec, None).await {
+            Ok(out) if out.exit_code == 0 && tmp_mp4.is_file() => {
+                if abs_mp4.exists() {
+                    let _ = std::fs::remove_file(&abs_mp4);
+                }
+                std::fs::rename(&tmp_mp4, &abs_mp4).map_err(|e| {
+                    AppCommandError::simple(
+                        "E_RENDER_FAILED",
+                        "Gagal menyimpan pratinjau.",
+                        e.to_string(),
+                    )
+                })?;
+                chosen_encoder = enc.as_ffmpeg_name().to_string();
+                break;
+            }
+            Ok(out) => {
+                last_err = format!("ffmpeg exited {}: {}", out.exit_code, out.stderr_tail);
+                let _ = std::fs::remove_file(&tmp_mp4);
+            }
+            Err(e) => {
+                last_err = e.to_string();
+                let _ = std::fs::remove_file(&tmp_mp4);
+            }
+        }
+    }
+
+    if chosen_encoder.is_empty() {
+        return Err(AppCommandError::simple(
+            "E_RENDER_FAILED",
+            "Gagal merender pratinjau akurat 5 detik.",
+            security::redact_sensitive_text(&last_err),
+        ));
+    }
+
+    Ok(PreviewCaptionsClipOutcome {
+        rel_path: rel_mp4,
+        abs_path: abs_mp4.to_string_lossy().to_string(),
+        start_ms: req_out_start,
+        duration_ms: actual_dur_ms,
+        encoder_used: chosen_encoder,
+    })
+}
+
 /// Metadata and validated workspace-relative playable paths returned to Editor v1.
 /// Never exposes arbitrary/unvalidated OS paths or accepts raw paths from the frontend.
 #[derive(Serialize, Deserialize, Type, Debug, Clone)]
@@ -2270,7 +3315,7 @@ fn save_composition_inner(
             )
         })?;
 
-    let (parsed_new, canonical_json, comp_hash) =
+    let (mut parsed_new, mut canonical_json, mut comp_hash) =
         parse_and_validate_composition_for_save(&existing.id, composition_json, max_clip_seconds)
             .map_err(|e| {
             let code = e.code();
@@ -2314,6 +3359,26 @@ fn save_composition_inner(
         }
     }
 
+    // Authoritative derivation of captions.words & stale/ready status when a transcript artifact exists.
+    if let Ok(Some(ref transcript)) =
+        crate::captions::load_project_transcript(ws_root, store, &existing.id)
+    {
+        crate::composition::sync_composition_captions_from_transcript(
+            &mut parsed_new,
+            Some(transcript),
+        );
+        let (re_json, re_hash) =
+            crate::composition::canonicalize_and_hash(&parsed_new).map_err(|e| {
+                AppCommandError::simple(
+                    "E_TEMPLATE_INVALID",
+                    "Gagal menyinkronkan data caption pada komposisi.".to_string(),
+                    e.to_string(),
+                )
+            })?;
+        canonical_json = re_json;
+        comp_hash = re_hash;
+    }
+
     write_project_composition_file(ws_root, &existing.id, &canonical_json).map_err(|e| {
         let msg = security::redact_sensitive_text(&e.to_string());
         AppCommandError::simple("E_DISK_FULL", "Gagal menyimpan file komposisi proyek.", msg)
@@ -2325,6 +3390,23 @@ fn save_composition_inner(
             let msg = security::redact_sensitive_text(&e.to_string());
             AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
         })?;
+
+    if !parsed_new.captions.edits.is_empty() || parsed_new.captions.status != "none" {
+        let mut counts = crate::store::CaptionEditCounts::default();
+        for edit in &parsed_new.captions.edits {
+            if edit.deleted == Some(true) {
+                counts.words_deleted = counts.words_deleted.saturating_add(1);
+            } else if edit.inserted_after.is_some() {
+                counts.words_inserted = counts.words_inserted.saturating_add(1);
+            } else if edit.text.is_some() {
+                counts.words_edited = counts.words_edited.saturating_add(1);
+            }
+            if edit.t0.is_some() || edit.t1.is_some() {
+                counts.timing_nudges = counts.timing_nudges.saturating_add(1);
+            }
+        }
+        let _ = store.update_caption_run_edits(&existing.id, counts);
+    }
 
     Ok(SaveCompositionOutcome {
         project: updated,
@@ -2535,7 +3617,7 @@ mod tests {
     #[test]
     fn test_get_app_info() {
         let info = get_app_info();
-        assert_eq!(info.name, "ClipperHelper");
+        assert_eq!(info.name, "Klypwise");
         assert!(!info.version.is_empty());
         assert!(!info.platform.is_empty());
     }
@@ -2709,7 +3791,7 @@ mod tests {
     async fn test_get_project_media_relative_paths_proxy_and_missing_states() {
         let tmp = tempfile::TempDir::new().unwrap();
         let ws = security::ensure_workspace_with_root(tmp.path()).unwrap();
-        let store = LocalStore::open(&ws.join("clipper.db")).unwrap();
+        let store = LocalStore::open(&ws.join("klypwise.db")).unwrap();
         let in_use = InUseRegistry::new();
 
         let src_rel = "cache/source_demo.mp4";
@@ -2753,7 +3835,7 @@ mod tests {
     fn test_save_composition_validates_rejects_bad_inputs_and_persists_edited_hash() {
         let tmp = tempfile::TempDir::new().unwrap();
         let ws = security::ensure_workspace_with_root(tmp.path()).unwrap();
-        let store = LocalStore::open(&ws.join("clipper.db")).unwrap();
+        let store = LocalStore::open(&ws.join("klypwise.db")).unwrap();
         let src_rel = "cache/source_demo.mp4";
         std::fs::create_dir_all(ws.join("cache")).unwrap();
         std::fs::write(ws.join(src_rel), b"ORIG").unwrap();
@@ -2846,10 +3928,114 @@ mod tests {
         assert_eq!(out.project.status, "edited");
         assert_ne!(out.composition_hash, orig_hash);
 
-        let store_reopened = LocalStore::open(&ws.join("clipper.db")).unwrap();
+        let store_reopened = LocalStore::open(&ws.join("klypwise.db")).unwrap();
         let loaded = load_project_composition_string(&ws, &store_reopened, &out.project).unwrap();
         let loaded_comp: CompositionV1 = serde_json::from_str(&loaded).unwrap();
         assert_eq!(loaded_comp.timeline[0].in_ms, 6_000);
         assert_eq!(loaded_comp.timeline[0].out_ms, 40_000);
+    }
+
+    #[tokio::test]
+    async fn test_save_composition_crash_recovery_preserves_last_committed_state() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let ws = security::ensure_workspace_with_root(tmp.path()).unwrap();
+        let store = LocalStore::open(&ws.join("klypwise.db")).unwrap();
+        let in_use = InUseRegistry::new();
+
+        let src_rel = "cache/source_crash.mp4";
+        std::fs::create_dir_all(ws.join("cache")).unwrap();
+        std::fs::write(ws.join(src_rel), b"ORIG").unwrap();
+
+        let (proj, mut comp) = seed_editor_project(&ws, &store, src_rel, None);
+
+        // First committed edit (autosave succeeds)
+        comp.timeline[0].in_ms = 8_000;
+        comp.timeline[0].out_ms = 32_000;
+        if let crate::composition::CompositionLayout::Fill { ref mut crop } = comp.layout {
+            crop.x = 0.25;
+            crop.y = 0.1;
+            crop.w = 0.2;
+            crop.h = 0.6;
+        }
+        let saved = save_composition_inner(
+            &ws,
+            &store,
+            &proj.id,
+            &serde_json::to_string(&comp).unwrap(),
+            300,
+        )
+        .unwrap();
+
+        // Simulate crash mid-subsequent write: orphan .tmp file on disk + reopened DB handle
+        let proj_dir = ws.join("projects").join(&proj.id);
+        std::fs::write(
+            proj_dir.join("composition.json.tmp"),
+            b"{corrupt partial crash",
+        )
+        .unwrap();
+        drop(store);
+
+        let reopened_store = LocalStore::open(&ws.join("klypwise.db")).unwrap();
+        let restored = resolve_project_media_inner(&ws, &reopened_store, &in_use, &proj.id, 300)
+            .await
+            .unwrap();
+        assert_eq!(
+            restored.composition_hash.as_deref(),
+            Some(saved.composition_hash.as_str())
+        );
+        let restored_comp: CompositionV1 =
+            serde_json::from_str(&restored.composition_json).unwrap();
+        assert_eq!(restored_comp.timeline[0].in_ms, 8_000);
+        assert_eq!(restored_comp.timeline[0].out_ms, 32_000);
+        match restored_comp.layout {
+            crate::composition::CompositionLayout::Fill { crop } => {
+                assert!((crop.x - 0.25).abs() < 1e-6);
+                assert!((crop.w - 0.2).abs() < 1e-6);
+            }
+            _ => panic!("Expected Fill layout"),
+        }
+    }
+
+    #[test]
+    fn test_beta0_first_run_notice_persists_and_about_info_loads_notices() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let ws = security::ensure_workspace_with_root(tmp.path()).unwrap();
+        let store = LocalStore::open(&ws.join("klypwise.db")).unwrap();
+        let in_use = InUseRegistry::new();
+
+        let initial = build_settings_overview(&ws, &store).unwrap();
+        assert!(!initial.first_run_notice_accepted);
+
+        apply_settings_patch(
+            &store,
+            SettingsPatch {
+                language: None,
+                speech_model_selection: None,
+                dismiss_speech_downgrade: None,
+                first_run_notice_accepted: Some(true),
+            },
+        );
+        let updated = build_settings_overview(&ws, &store).unwrap();
+        assert!(updated.first_run_notice_accepted);
+
+        let safe = store.export_safe_settings_allowlist().unwrap();
+        assert_eq!(
+            safe.get("first_run_notice_accepted").map(String::as_str),
+            Some("true")
+        );
+
+        let about = build_about_info_inner(
+            &ws,
+            &store,
+            &in_use,
+            EMBEDDED_THIRD_PARTY_NOTICES.to_string(),
+        )
+        .unwrap();
+        assert_eq!(about.version, env!("CARGO_PKG_VERSION"));
+        assert!(!about.build_id.is_empty());
+        assert!(about.third_party_notices.contains("FFmpeg"));
+        assert!(about.ffmpeg_source_info.contains("LGPLv3"));
+        assert!(about.beta_guide_url.contains("BETA_GUIDE_ID.md"));
+        assert!(!about.components.is_empty());
     }
 }

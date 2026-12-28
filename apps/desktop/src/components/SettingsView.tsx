@@ -1,4 +1,4 @@
-import { SupportedLocale, t } from '@clipper-helper/i18n';
+import { SupportedLocale, t } from '@klypwise/i18n';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useState } from 'react';
 import {
@@ -16,14 +16,15 @@ interface SettingsViewProps {
   settings: SettingsOverview | null;
   onUpdated: (next: SettingsOverview) => void;
   onOpenDiagnostics: () => void;
+  onOpenFirstRunNotice?: () => void;
 }
 
-const SPEED_HINT_LABELS: Record<string, string> = {
-  very_fast: 'Sangat cepat (~0.8–1.8×)',
-  fast: 'Cepat (~2.5–4×)',
-  balanced: 'Seimbang (~1.1–2.2×)',
-  slower: 'Lebih lambat',
-  heavy: 'Berat (akurasi tinggi)',
+const SPEED_HINT_KEYS: Record<string, string> = {
+  very_fast: 'settings.speedVeryFast',
+  fast: 'settings.speedFast',
+  balanced: 'settings.speedBalanced',
+  slower: 'settings.speedSlower',
+  heavy: 'settings.speedHeavy',
 };
 
 export function SettingsView({
@@ -31,6 +32,7 @@ export function SettingsView({
   settings,
   onUpdated,
   onOpenDiagnostics,
+  onOpenFirstRunNotice,
 }: SettingsViewProps) {
   const [busy, setBusy] = useState(false);
   const [cmdError, setCmdError] = useState<AppCommandError | null>(null);
@@ -48,6 +50,7 @@ export function SettingsView({
         language: patch.language ?? null,
         speech_model_selection: patch.speech_model_selection ?? null,
         dismiss_speech_downgrade: patch.dismiss_speech_downgrade ?? null,
+        first_run_notice_accepted: null,
       });
       if (res.status === 'ok') {
         onUpdated(res.data);
@@ -75,7 +78,9 @@ export function SettingsView({
   };
 
   const errBanner: ErrorBannerModel | null = cmdError
-    ? toErrorBannerModel(cmdError, locale, [{ label: 'Tutup', onClick: () => setCmdError(null) }])
+    ? toErrorBannerModel(cmdError, locale, [
+        { label: t('settings.closeButton', undefined, locale), onClick: () => setCmdError(null) },
+      ])
     : null;
 
   const speechState = settings?.speech_state;
@@ -150,7 +155,11 @@ export function SettingsView({
           </h3>
           {settings?.hardware.ram_bytes && (
             <span className="text-slate-400">
-              RAM terdeteksi: {formatBytesHuman(settings.hardware.ram_bytes)}
+              {t(
+                'settings.detectedRam',
+                { size: formatBytesHuman(settings.hardware.ram_bytes) },
+                locale
+              )}
             </span>
           )}
         </div>
@@ -167,8 +176,17 @@ export function SettingsView({
           </option>
           {(speechState?.options ?? []).map((opt) => (
             <option key={opt.id} value={opt.id}>
-              {opt.id} · min RAM {opt.min_ram_gb} GB ·{' '}
-              {SPEED_HINT_LABELS[opt.speed_tier] ?? opt.speed_tier}
+              {t(
+                'settings.modelOptionLabel',
+                {
+                  id: opt.id,
+                  gb: opt.min_ram_gb,
+                  speed: SPEED_HINT_KEYS[opt.speed_tier]
+                    ? t(SPEED_HINT_KEYS[opt.speed_tier], undefined, locale)
+                    : opt.speed_tier,
+                },
+                locale
+              )}
             </option>
           ))}
         </select>
@@ -180,25 +198,34 @@ export function SettingsView({
           {t('settings.encoderTitle', undefined, locale)}
         </h3>
         <div className="text-slate-300">
-          Encoder aktif:{' '}
+          {t('settings.activeEncoderLabel', undefined, locale)}{' '}
           <strong className="text-indigo-300">
             {encoderStatus?.cached_encoder ?? t('settings.encoderUntested', undefined, locale)}
           </strong>
         </div>
         <div className="text-slate-400">
-          Urutan fallback: {(encoderStatus?.chain_order ?? []).join(' → ')}
+          {t(
+            'settings.fallbackOrderLabel',
+            { chain: (encoderStatus?.chain_order ?? []).join(' → ') },
+            locale
+          )}
         </div>
         {encoderStatus && (
           <div className="text-slate-500 font-mono text-[11px]">
-            Hardware fingerprint: {encoderStatus.current_fingerprint.slice(0, 12)}… (
-            {encoderStatus.fingerprint_matches ? 'terverifikasi' : 'akan diuji saat export'})
+            {t(
+              'settings.hardwareFingerprint',
+              {
+                prefix: encoderStatus.current_fingerprint.slice(0, 12),
+                status: encoderStatus.fingerprint_matches
+                  ? t('settings.fingerprintVerified', undefined, locale)
+                  : t('settings.fingerprintUntested', undefined, locale),
+              },
+              locale
+            )}
           </div>
         )}
         {encoderStatus?.is_windows_n_kn && (
-          <div className="text-amber-300">
-            Windows edisi N/KN terdeteksi: pasang Media Feature Pack jika encoder Media Foundation
-            diperlukan.
-          </div>
+          <div className="text-amber-300">{t('settings.windowsNHint', undefined, locale)}</div>
         )}
       </div>
 
@@ -222,6 +249,26 @@ export function SettingsView({
           <div className="text-indigo-200 bg-indigo-950/50 border border-indigo-700/70 rounded p-2.5">
             {t('components.restartWarning', { path: dataRootOutcome.new_root_redacted }, locale)}
           </div>
+        )}
+      </div>
+
+      {/* Re-readable First-Run Notice */}
+      <div className="bg-slate-900/70 border border-slate-700/70 rounded-xl p-5 text-xs space-y-2.5">
+        <h3 className="text-sm font-semibold text-white">
+          {t('settings.firstRunNoticeTitle', undefined, locale)}
+        </h3>
+        <p className="text-slate-300 leading-relaxed">
+          {t('settings.firstRunNoticeBody', undefined, locale)}
+        </p>
+        {onOpenFirstRunNotice && (
+          <button
+            type="button"
+            onClick={onOpenFirstRunNotice}
+            data-testid="settings-open-first-run-notice-btn"
+            className="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 px-3 py-1.5 rounded text-xs transition"
+          >
+            {t('settings.openFirstRunNotice', undefined, locale)}
+          </button>
         )}
       </div>
     </section>

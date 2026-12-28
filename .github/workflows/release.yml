@@ -1,0 +1,258 @@
+name: Build Unsigned Beta Release (Bundled NSIS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      manifest_owner:
+        description: 'GitHub owner/org hosting klypwise-releases'
+        required: true
+        default: 'mdwipasha'
+        type: string
+      manifest_sequence:
+        description: 'Minimum embedded production manifest sequence'
+        required: true
+        default: '1'
+        type: string
+      include_base_model:
+        description: 'Also bundle ggml-base.bin inside installer (increases installer size)'
+        required: false
+        default: false
+        type: boolean
+      max_installer_mb:
+        description: 'Installer size budget in MiB (fails build if exceeded)'
+        required: false
+        default: '320'
+        type: string
+      dry_run:
+        description: 'Dry run (build, smoke-test, summarize metrics, upload workflow artifact, skip creating Draft Release)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release-nsis:
+    name: Build & Draft Release (Bundled Unsigned NSIS)
+    runs-on: windows-latest
+    env:
+      KLYPWISE_MANIFEST_OWNER: ${{ inputs.manifest_owner }}
+      KLYPWISE_MIN_MANIFEST_SEQUENCE: ${{ inputs.manifest_sequence }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 11.16.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'apps/desktop/src-tauri'
+
+      - name: Cache Pinned Components & Models (by SHA-256 inventory)
+        uses: actions/cache@v4
+        with:
+          path: tools/dev-fixtures/real
+          key: ${{ runner.os }}-pinned-components-bundled-${{ hashFiles('tools/src/fetch-pinned-components.js') }}
+          restore-keys: |
+            ${{ runner.os }}-pinned-components-
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace packages
+        run: pnpm -r build
+
+      - name: Populate & SHA-256 verify bundled seed resources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $argsList = @('tools/src/fetch-pinned-components.js', '--bundled-resources', '--owner', $env:KLYPWISE_MANIFEST_OWNER)
+          if ('${{ inputs.include_base_model }}' -eq 'true') {
+            $argsList += '--include-base-model'
+            'KLYPWISE_BUNDLED_COMPONENTS=yt-dlp,qjs,ffmpeg,whisper-cli,ggml-small-q5_1.bin,ggml-base.bin' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding UTF8
+          }
+          & node @argsList
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run release profile smoke tests
+        shell: pwsh
+        working-directory: apps/desktop/src-tauri
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --release --lib manifest::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --lib updater::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --lib net::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --lib bundled_manifest::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bmFile = Get-ChildItem -Path 'target/release/build' -Filter 'bundled-components.json' -Recurse -File |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $bmFile) { throw 'bundled-components.json not found in target/release/build' }
+          $bm = Get-Content -Raw $bmFile.FullName | ConvertFrom-Json
+          $entryCount = @($bm.components).Count
+          "BUNDLED_COMPONENT_COUNT=$entryCount" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding UTF8
+          Write-Host "Embedded bundled-components.json entries: $entryCount ($($bm.components.component -join ', '))"
+
+      - name: Build bundled unsigned NSIS installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          pnpm --filter @klypwise/desktop tauri build --bundles nsis --config src-tauri/tauri.bundled.conf.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sw.Stop()
+          $secs = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
+          "BUILD_DURATION_SECONDS=$secs" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding UTF8
+          Write-Host "Bundled installer build finished in ${secs}s."
+
+      - name: Smoke-test bundled NSIS installer & enforce size budget
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installers = @(Get-ChildItem -Path 'apps/desktop/src-tauri/target/release/bundle/nsis' -Filter '*.exe' -File)
+          if ($installers.Count -eq 0) {
+            throw 'No NSIS installer found in apps/desktop/src-tauri/target/release/bundle/nsis'
+          }
+          $maxMb = [int]'${{ inputs.max_installer_mb }}'
+          $smokeArgs = @{
+            SetupExe = $installers[0].FullName
+            MaxInstallerMb = $maxMb
+            TempDir = $env:RUNNER_TEMP
+          }
+          if ('${{ inputs.include_base_model }}' -eq 'true') {
+            $smokeArgs.ExpectBaseModel = $true
+          }
+          & .\tools\smoke-bundled-installer.ps1 @smokeArgs
+
+      - name: Scan repo and release build outputs for private key material
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pattern = 'BEGIN .*PRIVATE KEY|manifest-signing-private|klypwise-manifest-priv|klypwise-manifest-secret|clipper-manifest-'
+          $matches = git ls-files | Select-String -Pattern $pattern
+          if ($matches) {
+            Write-Error "Private key material detected in tracked files:`n$($matches | Out-String)"
+          }
+          $releaseOutputs = Get-ChildItem -Path 'apps/desktop/src-tauri/target/release' -Include '*.exe','*.json','*.txt','*.md' -Recurse -File -ErrorAction SilentlyContinue |
+            Select-String -Pattern $pattern
+          if ($releaseOutputs) {
+            Write-Error "Private key material detected in release build outputs:`n$($releaseOutputs | Out-String)"
+          }
+          Write-Host "Clean: no private key material found."
+
+      - name: Stage release artifacts, SHA256SUMS, and verifier
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $conf = Get-Content -Raw 'apps/desktop/src-tauri/tauri.conf.json' | ConvertFrom-Json
+          $version = $conf.version
+          $tag = "v$version"
+          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+
+          $stageDir = 'release-artifacts'
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          New-Item -ItemType Directory -Path $stageDir | Out-Null
+
+          $nsisDir = 'apps/desktop/src-tauri/target/release/bundle/nsis'
+          $installers = Get-ChildItem -Path $nsisDir -Filter '*.exe' -File
+          if ($installers.Count -eq 0) {
+            Write-Error "No NSIS installer found in $nsisDir"
+          }
+
+          $checksumLines = @()
+          foreach ($exe in $installers) {
+            Copy-Item -LiteralPath $exe.FullName -Destination (Join-Path $stageDir $exe.Name) -Force
+            $hash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $checksumLines += "$hash  $($exe.Name)"
+          }
+
+          $checksumPath = Join-Path $stageDir 'SHA256SUMS.txt'
+          [System.IO.File]::WriteAllText($checksumPath, ($checksumLines -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+          Copy-Item -LiteralPath 'tools/verify-installer.ps1' -Destination (Join-Path $stageDir 'verify-installer.ps1') -Force
+
+          Write-Host "Staged release artifacts for $tag:"
+          Get-ChildItem -LiteralPath $stageDir | Format-Table Name, Length
+
+      - name: Verify staged checksum script passes
+        shell: pwsh
+        run: |
+          & ".\release-artifacts\verify-installer.ps1" -ChecksumFile ".\release-artifacts\SHA256SUMS.txt"
+
+      - name: Write installer metrics to GitHub Step Summary
+        shell: pwsh
+        run: |
+          $lines = @(
+            "## Bundled NSIS Release Summary ($($env:RELEASE_TAG))",
+            "",
+            "| Metric | Value |",
+            "|---|---|",
+            "| Bundled installer size | $($env:INSTALLER_SIZE_MIB) MiB ($($env:INSTALLER_SIZE_BYTES) bytes) |",
+            "| Size budget | ${{ inputs.max_installer_mb }} MiB |",
+            "| Extracted install footprint | $($env:INSTALL_FOOTPRINT_MIB) MiB ($($env:INSTALL_FOOTPRINT_BYTES) bytes) |",
+            "| Build duration | $($env:BUILD_DURATION_SECONDS) s |",
+            "| Bundled entries embedded | $($env:BUNDLED_COMPONENT_COUNT) |",
+            "| Includes ``ggml-base.bin`` | ${{ inputs.include_base_model }} |",
+            "| Installer SHA-256 | ``$($env:INSTALLER_SHA256)`` |"
+          )
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding UTF8
+
+      - name: Upload release artifacts to workflow
+        uses: actions/upload-artifact@v4
+        with:
+          name: klypwise-bundled-nsis-${{ env.RELEASE_VERSION }}
+          path: release-artifacts/
+          if-no-files-found: error
+
+      - name: Create or update DRAFT GitHub Release
+        if: inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_TAG
+          $title = "Klypwise $tag (Bundled Beta - Unsigned)"
+          $notesLines = @(
+            "Klypwise $tag (self-contained bundled pre-release, **unsigned** Windows per-user NSIS installer; seluruh komponen inti dan model ``ggml-small-q5_1.bin`` sudah termasuk di dalam installer).",
+            "",
+            "### Verifikasi Checksum Sebelum Menjalankan Installer",
+            "1. Unduh ``.exe``, ``SHA256SUMS.txt``, dan ``verify-installer.ps1`` ke folder yang sama.",
+            "2. Klik kanan ``verify-installer.ps1`` -> *Run with PowerShell* (atau jalankan ``.\verify-installer.ps1`` di PowerShell).",
+            "3. Pastikan status menampilkan ``[OK] Checksum SHA-256 COCOK``.",
+            "",
+            "### Catatan Windows SmartScreen (Unsigned)",
+            "Installer ini belum memiliki EV/authenticode code-signing certificate.",
+            "Jika muncul popup *""Windows protected your PC""*, klik **More info** -> **Run anyway**.",
+            "",
+            "Lihat ``docs/qa/BETA_GUIDE_ID.md`` untuk panduan instalasi offline, pemilihan folder data, dan pelaporan Diagnostik."
+          )
+
+          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          [System.IO.File]::WriteAllText($notesFile, ($notesLines -join "`n"), (New-Object System.Text.UTF8Encoding($false)))
+
+          $null = gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag release-artifacts/* --clobber
+          } else {
+            gh release create $tag release-artifacts/* --draft --title $title --notes-file $notesFile
+          }
