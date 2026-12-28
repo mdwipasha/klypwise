@@ -1317,9 +1317,51 @@ pub fn update_settings(
     app: tauri::AppHandle,
     patch: SettingsPatch,
 ) -> Result<SettingsOverview, AppCommandError> {
+    let accepted_now = patch.first_run_notice_accepted == Some(true);
     let (ws_root, store, _) = deps_from_app(&app)?;
     apply_settings_patch(&store, patch);
+    if accepted_now {
+        spawn_prewarm_if_needed(&app);
+    }
     build_settings_overview(&ws_root, &store)
+}
+
+/// Spawns silent background component pre-warm once per app session when eligible.
+pub fn spawn_prewarm_if_needed(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    use tauri_specta::Event;
+
+    let Some(prewarm_coord) = app.try_state::<crate::prewarm::PrewarmCoordinator>() else {
+        return;
+    };
+    let Some(cancel) = prewarm_coord.claim_token() else {
+        return;
+    };
+    let (Some(ws), Some(store), Some(in_use)) = (
+        app.try_state::<WorkspaceState>(),
+        app.try_state::<LocalStore>(),
+        app.try_state::<InUseRegistry>(),
+    ) else {
+        return;
+    };
+
+    let ws_root = ws.root.clone();
+    let store_clone = store.inner().clone();
+    let in_use_clone = in_use.inner().clone();
+    let handle = app.clone();
+
+    tauri::async_runtime::spawn(async move {
+        let _ = crate::prewarm::run_component_prewarm(
+            &ws_root,
+            &store_clone,
+            &in_use_clone,
+            cancel,
+            move |ev| {
+                let _ = ev.emit(&handle);
+            },
+        )
+        .await;
+    });
 }
 
 fn load_bundled_third_party_notices(app: &tauri::AppHandle) -> String {

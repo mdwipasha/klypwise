@@ -672,6 +672,7 @@
     "healthReady": "Components ready",
     "healthIssue": "Check components",
     "healthLoading": "Checking components…",
+    "healthPreparing": "Preparing components…",
     "clipsEmptyTitle": "No exported clips yet",
     "clipsEmptyBody": "Clips you export will appear here.",
     "clipsEmptyCta": "Go to Projects",

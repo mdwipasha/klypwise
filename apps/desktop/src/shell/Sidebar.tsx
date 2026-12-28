@@ -12,7 +12,7 @@ import {
 import { IconButton, Kbd, Logo } from '../ui';
 import { ShellRoute } from './routes';
 
-export type ComponentHealthState = 'ready' | 'warning' | 'loading';
+export type ComponentHealthState = 'ready' | 'warning' | 'loading' | 'preparing';
 
 export interface SidebarProps {
   locale: SupportedLocale;
@@ -60,18 +60,22 @@ export function Sidebar({
     ];
 
   const healthLabel =
-    healthState === 'ready'
-      ? t('shell.healthReady', undefined, locale)
-      : healthState === 'warning'
-        ? t('shell.healthIssue', undefined, locale)
-        : t('shell.healthLoading', undefined, locale);
+    healthState === 'preparing'
+      ? t('shell.healthPreparing', undefined, locale)
+      : healthState === 'ready'
+        ? t('shell.healthReady', undefined, locale)
+        : healthState === 'warning'
+          ? t('shell.healthIssue', undefined, locale)
+          : t('shell.healthLoading', undefined, locale);
 
   const healthDotClass =
     healthState === 'ready'
       ? 'bg-kw-accent'
       : healthState === 'warning'
         ? 'bg-kw-warning'
-        : 'bg-kw-text-muted';
+        : healthState === 'preparing'
+          ? 'bg-kw-info'
+          : 'bg-kw-text-muted';
 
   return (
     <aside

@@ -256,6 +256,7 @@ export function App() {
   const [jobActionError, setJobActionError] = useState<AppCommandError | null>(null);
   const [noticeSaving, setNoticeSaving] = useState(false);
   const [showNoticeFromSettings, setShowNoticeFromSettings] = useState(false);
+  const [prewarmSlowActive, setPrewarmSlowActive] = useState(false);
 
   const locale: SupportedLocale = settings?.language === 'en' ? 'en' : 'id';
 
@@ -319,6 +320,27 @@ export function App() {
     void loadInitialState();
     return cleanup;
   }, [loadInitialState]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlistenFn: (() => void) | null = null;
+    if (typeof events?.prewarmStatusEvent?.listen === 'function') {
+      events.prewarmStatusEvent
+        .listen((ev) => {
+          if (disposed) return;
+          setPrewarmSlowActive(ev.payload.state === 'running');
+        })
+        .then((fn) => {
+          if (disposed) fn();
+          else unlistenFn = fn;
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      disposed = true;
+      if (unlistenFn) unlistenFn();
+    };
+  }, []);
 
   useEffect(() => {
     let disposed = false;
@@ -474,19 +496,21 @@ export function App() {
     });
   }, []);
 
-  const healthState: ComponentHealthState = !overview
-    ? 'loading'
-    : (() => {
-        const required = overview.required_components;
-        const readyNames = new Set(
-          overview.diagnostics.components
-            .filter((c) => Boolean(c.current_version) && c.active_source !== 'missing')
-            .map((c) => c.component)
-        );
-        return required.length > 0 && required.every((name) => readyNames.has(name))
-          ? 'ready'
-          : 'warning';
-      })();
+  const healthState: ComponentHealthState = prewarmSlowActive
+    ? 'preparing'
+    : !overview
+      ? 'loading'
+      : (() => {
+          const required = overview.required_components;
+          const readyNames = new Set(
+            overview.diagnostics.components
+              .filter((c) => Boolean(c.current_version) && c.active_source !== 'missing')
+              .map((c) => c.component)
+          );
+          return required.length > 0 && required.every((name) => readyNames.has(name))
+            ? 'ready'
+            : 'warning';
+        })();
 
   const activeJob =
     jobs.find((j) => {

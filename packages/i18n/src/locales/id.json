@@ -672,6 +672,7 @@
     "healthReady": "Komponen siap",
     "healthIssue": "Periksa komponen",
     "healthLoading": "Memeriksa komponen…",
+    "healthPreparing": "Menyiapkan komponen…",
     "clipsEmptyTitle": "Belum ada hasil klip",
     "clipsEmptyBody": "Klip yang sudah kamu ekspor akan muncul di sini.",
     "clipsEmptyCta": "Buka Proyek",

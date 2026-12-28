@@ -767,6 +767,30 @@ fn assemble_detail_section(
         }
     }
 
+    let _ = writeln!(s, "\n### Pre-warm");
+    let ytdlp_cold = safe_settings
+        .get("prewarm_yt_dlp_cold_ms")
+        .map(String::as_str)
+        .unwrap_or("-");
+    let ytdlp_warm = safe_settings
+        .get("prewarm_yt_dlp_warm_ms")
+        .map(String::as_str)
+        .unwrap_or("-");
+    let whisper_cold = safe_settings
+        .get("prewarm_whisper_cold_ms")
+        .map(String::as_str)
+        .unwrap_or("-");
+    let whisper_warm = safe_settings
+        .get("prewarm_whisper_warm_ms")
+        .map(String::as_str)
+        .unwrap_or("-");
+    let _ = writeln!(s, "- yt-dlp: cold={}ms | warm={}ms", ytdlp_cold, ytdlp_warm);
+    let _ = writeln!(
+        s,
+        "- whisper-cli: cold={}ms | warm={}ms",
+        whisper_cold, whisper_warm
+    );
+
     let _ = writeln!(s, "\n### Pengaturan (Allowlist Non-Sensitif)");
     if safe_settings.is_empty() {
         let _ = writeln!(s, "(belum ada pengaturan tersimpan)");

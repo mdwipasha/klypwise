@@ -21,6 +21,7 @@ pub mod manifest;
 pub mod net;
 pub mod pipeline;
 pub mod preview_proxy;
+pub mod prewarm;
 pub mod probe;
 pub mod progress_parser;
 pub mod render;
@@ -64,7 +65,8 @@ pub fn create_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::ComponentInstallProgressEvent,
             commands::ProbeProgressEvent,
             commands::ThumbnailProgressEvent,
-            jobs::JobEventPayload
+            jobs::JobEventPayload,
+            prewarm::PrewarmStatusEvent
         ])
         .commands(tauri_specta::collect_commands![
             commands::get_app_info,
@@ -148,7 +150,8 @@ pub fn export_typescript_bindings() -> Result<(), String> {
             commands::ComponentInstallProgressEvent,
             commands::ProbeProgressEvent,
             commands::ThumbnailProgressEvent,
-            jobs::JobEventPayload
+            jobs::JobEventPayload,
+            prewarm::PrewarmStatusEvent
         ])
         .commands(tauri_specta::collect_commands![
             commands::get_app_info,
@@ -252,7 +255,8 @@ pub fn create_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::ComponentInstallProgressEvent,
             commands::ProbeProgressEvent,
             commands::ThumbnailProgressEvent,
-            jobs::JobEventPayload
+            jobs::JobEventPayload,
+            prewarm::PrewarmStatusEvent
         ])
         .commands(tauri_specta::collect_commands![
             commands::get_app_info,
@@ -469,6 +473,7 @@ pub fn run() {
             app.manage(commands::ThumbnailCancelRegistry::default());
             app.manage(jobs::JobCoordinator::default());
             app.manage(download::ProbeHandleCache::default());
+            app.manage(prewarm::PrewarmCoordinator::default());
 
             if let Ok(res_dir) = app.path().resource_dir() {
                 bundled_manifest::register_process_resource_base_dir(res_dir);
@@ -517,6 +522,15 @@ pub fn run() {
                         }
                     }
                 }
+                if store
+                    .get_setting("first_run_notice_accepted")
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some("true")
+                {
+                    commands::spawn_prewarm_if_needed(app.handle());
+                }
             }
 
             Ok(())
@@ -531,6 +545,9 @@ pub fn run() {
                 use tauri::Manager;
                 if let Some(ws) = app_handle.try_state::<WorkspaceState>() {
                     crash::mark_clean_shutdown(&ws.root.join("logs"));
+                }
+                if let Some(prewarm_coord) = app_handle.try_state::<prewarm::PrewarmCoordinator>() {
+                    prewarm_coord.cancel_active();
                 }
                 logging::flush_file_logging();
             }

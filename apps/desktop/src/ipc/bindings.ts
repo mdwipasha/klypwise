@@ -709,11 +709,13 @@ export const commands = {
 export const events = __makeEvents__<{
   componentInstallProgressEvent: ComponentInstallProgressEvent;
   jobEventPayload: JobEventPayload;
+  prewarmStatusEvent: PrewarmStatusEvent;
   probeProgressEvent: ProbeProgressEvent;
   thumbnailProgressEvent: ThumbnailProgressEvent;
 }>({
   componentInstallProgressEvent: 'component-install-progress-event',
   jobEventPayload: 'job-event-payload',
+  prewarmStatusEvent: 'prewarm-status-event',
   probeProgressEvent: 'probe-progress-event',
   thumbnailProgressEvent: 'thumbnail-progress-event',
 });
@@ -1097,6 +1099,17 @@ export type PreviewEventInput = {
   record_error_code: string | null;
 };
 export type PreviewMode = 'embed' | 'timecode_only';
+export type PrewarmStatusEvent = {
+  /**
+   * `"running"` (emitted only once elapsed > 3 s), `"done"`, or `"cancelled"`.
+   */
+  state: string;
+  elapsed_ms: number;
+  yt_dlp_cold_ms: number | null;
+  yt_dlp_warm_ms: number | null;
+  whisper_cold_ms: number | null;
+  whisper_warm_ms: number | null;
+};
 /**
  * Typed video metadata extracted from `yt-dlp -J`. Never includes format URLs.
  */

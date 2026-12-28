@@ -1313,6 +1313,11 @@ impl LocalStore {
             "caption_last_timing_mix",
             "caption_recent_runs",
             "first_run_notice_accepted",
+            "prewarm_last_at",
+            "prewarm_yt_dlp_cold_ms",
+            "prewarm_yt_dlp_warm_ms",
+            "prewarm_whisper_cold_ms",
+            "prewarm_whisper_warm_ms",
             "auto_component_update_check",
         ];
 
