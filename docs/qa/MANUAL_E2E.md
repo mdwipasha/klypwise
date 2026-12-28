@@ -73,4 +73,19 @@ Use this manual checklist to validate the full desktop application on a clean or
 ## 8. Offline Diagnostics (M1.1d-lite & M1.8)
 
 1. Open **Diagnostik**, add a brief note (include a fake path like `C:\Users\NamaAsli\secret.txt` to test redaction), and click **Salin laporan** or **Simpan laporan (.txt)**.
-   - **Expected:** Report contains hardware/OS, WebView2 version, components, `### Preview`, `### Caption` (showing `runs`, `words_total`, `edited/deleted/inserted/nudges`, `edit_rate%`, `model`, `rtf`, `dtw_ratio`, `timingSource` mix — **zero** transcript words or video URLs!), redacts `NamaAsli` to `%USERPROFILE%`, and makes zero network requests.
+   - **Expected:** Report contains hardware/OS, WebView2 version, components, `### Preview`, `### Pre-warm` (cold vs warm ms for `yt-dlp` and `whisper-cli`), `### Caption` (showing `runs`, `words_total`, `edited/deleted/inserted/nudges`, `edit_rate%`, `model`, `rtf`, `dtw_ratio`, `timingSource` mix — **zero** transcript words or video URLs!), redacts `NamaAsli` to `%USERPROFILE%`, and makes zero network requests.
+
+## 9. Beranda, Hasil Klip & Thumbnails (M2.1)
+
+1. Launch on a clean `Klypwise-Dev` workspace and accept the restyled **Pemberitahuan Awal** dialog (`Saya mengerti`).
+   - **Expected:** Sidebar health row briefly shows **Menyiapkan komponen…** only if silent pre-warm exceeds `3 s`; UI never blocks. After completing once, **Diagnostik** `### Pre-warm` records cold vs warm start times for `yt-dlp` and `whisper-cli`.
+2. Inspect **Beranda** empty state, then paste a YouTube URL with leading/trailing whitespace and press Enter (`Ctrl+N` focuses the paste field).
+   - **Expected:** Paste trims whitespace; inline loading shows elapsed time + **Batal**; success panel displays local cached thumbnail (`cache/thumbs/<id>.jpg`, no remote CSP host), title, channel, duration, status chips (**Rekaman livestream** / **Video VOD**, **Pratinjau tersedia** / **Hanya timecode**), and **Pilih rentang**.
+3. Open the overflow menu (`⋮`) on a downloaded project in **Proyek terakhir** -> choose **Hapus data unduhan**, then confirm.
+   - **Expected:** Confirmation dialog shows estimated freed size; confirming resets status to **Pilih rentang**, frees cache, and keeps the project row. Test keyboard navigation (`↑`/`↓`, `Enter`, `Delete`).
+4. Export a clip from the Editor.
+   - **Expected:** Toast **"Klip diekspor"** appears with **Buka folder** and **Lihat di Hasil klip** actions; sidebar **Hasil klip** nav item displays an unseen count badge that clears on visit.
+5. Open **Hasil klip**, test filter chips (**Semua**, **Minggu ini**, **1080×1920**), debounced search, **Putar**, and **Buka folder**.
+   - **Expected:** Export card shows extracted 9:16 thumbnail (`cache/exports-thumbs/<id>.jpg`), title, duration, size, resolution/fps/encoder, and date.
+6. Move or delete an exported `.mp4` file in Explorer, then reopen **Hasil klip**.
+   - **Expected:** Card shows **File tidak ditemukan** chip, hides **Putar**/**Buka folder**, and offers **Hapus dari daftar**. Test **Hapus file** on another test clip and verify it moves to the Windows Recycle Bin.

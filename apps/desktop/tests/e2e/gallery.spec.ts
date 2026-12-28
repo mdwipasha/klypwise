@@ -168,10 +168,20 @@ async function installMockTauriIpc(page: Page): Promise<void> {
               third_party_notices: 'Notices',
               components: [],
             };
+          case 'list_projects_library':
+            return [];
           case 'list_recent_projects':
             return [];
           case 'list_jobs':
             return [];
+          case 'get_exports_unseen_count':
+            return 0;
+          case 'mark_exports_seen':
+            return 0;
+          case 'backfill_export_thumbnails':
+            return 0;
+          case 'list_exports':
+            return { items: [], next_cursor: null, total_count: 0, unseen_count: 0 };
           case 'list_error_events':
             return [];
           case 'generate_diagnostics_report':
