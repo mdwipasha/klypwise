@@ -48,6 +48,7 @@ interface HomeViewProps {
   jobs?: JobRecord[];
   onNavigate: (tab: NavTab) => void;
   onOpenProject?: (project: ProjectRecord) => void;
+  onOpenDownloading?: (project: ProjectRecord) => void;
   onRetryJob?: (jobId: string) => Promise<void>;
 }
 
@@ -115,6 +116,7 @@ export function HomeView({
   jobs = [],
   onNavigate,
   onOpenProject,
+  onOpenDownloading,
   onRetryJob,
 }: HomeViewProps) {
   const [urlInput, setUrlInput] = useState('');
@@ -334,7 +336,11 @@ export function HomeView({
       } else {
         await commands.retryJob(jobId);
       }
-      onOpenProject?.(proj);
+      if (onOpenDownloading) {
+        onOpenDownloading(proj);
+      } else {
+        onOpenProject?.(proj);
+      }
     } finally {
       setRetryingJobId(null);
     }
@@ -703,10 +709,26 @@ export function HomeView({
                     title={proj.title}
                     meta={<span className="font-mono kw-tnum">{metaParts.join(' · ')}</span>}
                     status={statusChip}
-                    onActivate={() => onOpenProject?.(proj)}
+                    onActivate={() => {
+                      if (activeJob && onOpenDownloading) {
+                        onOpenDownloading(proj);
+                      } else {
+                        onOpenProject?.(proj);
+                      }
+                    }}
                     actions={
                       <div className="flex items-center gap-1.5">
-                        {interruptedJob ? (
+                        {activeJob ? (
+                          <Button
+                            size="28"
+                            variant="secondary"
+                            onClick={() =>
+                              onOpenDownloading ? onOpenDownloading(proj) : onOpenProject?.(proj)
+                            }
+                          >
+                            {t('home.actionOpen', undefined, locale)}
+                          </Button>
+                        ) : interruptedJob ? (
                           <Button
                             size="28"
                             variant="secondary"

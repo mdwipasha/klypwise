@@ -587,7 +587,7 @@ export const commands = {
   },
   /**
    * Opens the export output folder in Windows Explorer.
-   * Restricted to the configured output directory only (AGENTS.md §7: validated input).
+   * Restricted to the configured output directory and DB-recorded export folders (AGENTS.md §7).
    */
   async openExportFolder(folderPath: string): Promise<Result<null, AppCommandError>> {
     try {
@@ -599,7 +599,7 @@ export const commands = {
   },
   /**
    * Opens the exported file in the user's default video player.
-   * Restricted to files inside the configured export output directory (AGENTS.md §7).
+   * Restricted to DB-recorded files inside the configured export output directory (AGENTS.md §7).
    */
   async playExportedFile(filePath: string): Promise<Result<null, AppCommandError>> {
     try {

@@ -2,7 +2,7 @@ import { SupportedLocale, t } from '@klypwise/i18n';
 import { ReactNode } from 'react';
 import { AppInfo, JobEventPayload, JobRecord } from '../ipc/bindings';
 import { Chip } from '../ui';
-import { formatEtaDisplay } from '../utils/etaFormat';
+import { parseJobProgressPayload } from '../ui/OperationPanel';
 import { formatComponentVersion } from '../utils/format';
 import { ShellRoute } from './routes';
 import { ComponentHealthState, Sidebar } from './Sidebar';
@@ -42,18 +42,15 @@ export function AppShell({
   onClickActivityChip,
   children,
 }: AppShellProps) {
-  const headerChipPct = Math.round(headerChipEvent?.overall.percent ?? 0);
-  const headerChipStage = headerChipEvent?.stage.id ?? headerChipJob?.stage ?? 'download';
+  const parsedHeaderEvent = parseJobProgressPayload(headerChipJob, headerChipEvent);
+  const headerChipPct = Math.round(parsedHeaderEvent?.overall.percent ?? 0);
+  const headerChipStage = parsedHeaderEvent?.stage.id ?? headerChipJob?.stage ?? 'download';
   const headerChipStageLabel = t(
     `job.stage.${headerChipStage === 'prepare_preview' ? 'preparePreview' : headerChipStage}`,
     undefined,
     locale
   );
-  const headerChipEta = formatEtaDisplay(
-    headerChipEvent?.eta,
-    locale,
-    headerChipEvent?.detail?.startup === 'true'
-  );
+  const headerChipIsGenerate = (parsedHeaderEvent?.kind ?? headerChipJob?.kind) === 'generate';
 
   const breadcrumbs = headerBreadcrumbs && headerBreadcrumbs.length > 0 ? headerBreadcrumbs : null;
   const showHeader = Boolean(breadcrumbs || headerChipJob);
@@ -119,15 +116,16 @@ export function AppShell({
                   >
                     {headerChipJob.status === 'interrupted'
                       ? t('job.activityChipInterrupted', undefined, locale)
-                      : t(
-                          'job.activityChipRunning',
-                          {
-                            stage: headerChipStageLabel,
-                            percent: headerChipPct,
-                            eta: headerChipEta,
-                          },
-                          locale
-                        )}
+                      : headerChipIsGenerate
+                        ? t('job.activityChipDownloading', { percent: headerChipPct }, locale)
+                        : t(
+                            'job.activityChipRunning',
+                            {
+                              stage: headerChipStageLabel,
+                              percent: headerChipPct,
+                            },
+                            locale
+                          )}
                   </Chip>
                 </button>
               )}
