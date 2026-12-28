@@ -317,6 +317,8 @@ pub struct ProbeOutcome {
     pub info: ProbeInfo,
     pub handle: ProbeHandle,
     pub raw_json_bytes: usize,
+    /// Internal-only thumbnail URL extracted from raw probe JSON (never serialized to UI/IPC).
+    pub thumbnail_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -1077,6 +1079,33 @@ where
     Ok((fresh_info, new_handle))
 }
 
+/// Extracts a single thumbnail URL from raw `yt-dlp -J` JSON strictly for Rust-side
+/// safe fetching (HTTPS + host allowlist + re-encode). Never exposes format URLs.
+pub fn extract_thumbnail_url_from_probe_json(raw_json: &[u8]) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_slice(raw_json).ok()?;
+    if let Some(s) = val.get("thumbnail").and_then(|v| v.as_str()) {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    val.get("thumbnails")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let url = item.get("url")?.as_str()?.trim();
+                    if url.is_empty() {
+                        return None;
+                    }
+                    let w = item.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
+                    Some((w, url.to_string()))
+                })
+                .max_by_key(|(w, _)| *w)
+                .map(|(_, url)| url)
+        })
+}
+
 /// Executes a supervised `SidecarSpec` probe with 2 s heartbeat progress events (`<= 4/s`),
 /// cancellation, 30 s timeout, and S1b/S1c classification. Separated for clean unit & fake-sidecar testing.
 pub async fn execute_probe_spec_with_progress<F>(
@@ -1147,6 +1176,7 @@ where
             }
             let info =
                 parse_and_validate_probe_json(&res.stdout, &res.stderr_tail, &parsed.video_id)?;
+            let thumbnail_url = extract_thumbnail_url_from_probe_json(&res.stdout);
             let raw_json_bytes = res.stdout.len();
             let handle = persist_probe_json(
                 ws_root,
@@ -1159,6 +1189,7 @@ where
                 info,
                 handle,
                 raw_json_bytes,
+                thumbnail_url,
             })
         }
         Err(SidecarError::Timeout(_)) => Err(ProbeError::NetTimeout {

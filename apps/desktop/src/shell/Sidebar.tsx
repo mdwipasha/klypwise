@@ -12,7 +12,7 @@ import {
 import { IconButton, Kbd, Logo } from '../ui';
 import { ShellRoute } from './routes';
 
-export type ComponentHealthState = 'ready' | 'warning' | 'loading';
+export type ComponentHealthState = 'ready' | 'warning' | 'loading' | 'preparing';
 
 export interface SidebarProps {
   locale: SupportedLocale;
@@ -23,6 +23,7 @@ export interface SidebarProps {
   onOpenCommandPalette: () => void;
   onOpenComponentHealth: () => void;
   healthState: ComponentHealthState;
+  clipsBadgeCount?: number;
 }
 
 export function Sidebar({
@@ -34,6 +35,7 @@ export function Sidebar({
   onOpenCommandPalette,
   onOpenComponentHealth,
   healthState,
+  clipsBadgeCount = 0,
 }: SidebarProps) {
   const navItems: Array<{ id: Exclude<ShellRoute, 'gallery'>; label: string; icon: JSX.Element }> =
     [
@@ -60,18 +62,22 @@ export function Sidebar({
     ];
 
   const healthLabel =
-    healthState === 'ready'
-      ? t('shell.healthReady', undefined, locale)
-      : healthState === 'warning'
-        ? t('shell.healthIssue', undefined, locale)
-        : t('shell.healthLoading', undefined, locale);
+    healthState === 'preparing'
+      ? t('shell.healthPreparing', undefined, locale)
+      : healthState === 'ready'
+        ? t('shell.healthReady', undefined, locale)
+        : healthState === 'warning'
+          ? t('shell.healthIssue', undefined, locale)
+          : t('shell.healthLoading', undefined, locale);
 
   const healthDotClass =
     healthState === 'ready'
       ? 'bg-kw-accent'
       : healthState === 'warning'
         ? 'bg-kw-warning'
-        : 'bg-kw-text-muted';
+        : healthState === 'preparing'
+          ? 'bg-kw-info'
+          : 'bg-kw-text-muted';
 
   return (
     <aside
@@ -177,7 +183,15 @@ export function Sidebar({
               >
                 {item.icon}
               </span>
-              {!collapsed && <span className="truncate">{item.label}</span>}
+              {!collapsed && <span className="truncate flex-1 text-left">{item.label}</span>}
+              {!collapsed && item.id === 'clips' && clipsBadgeCount > 0 && (
+                <span
+                  data-testid="sidebar-clips-badge"
+                  className="px-1.5 py-0.5 rounded-kw-sm bg-kw-accent-weak text-kw-accent font-mono kw-tnum text-[10px] leading-3"
+                >
+                  {clipsBadgeCount > 99 ? '99+' : clipsBadgeCount}
+                </span>
+              )}
             </button>
           );
         })}

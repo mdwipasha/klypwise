@@ -1,5 +1,5 @@
 import { SupportedLocale, t } from '@klypwise/i18n';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CommandPalette,
   CommandRegistryProvider,
@@ -8,6 +8,7 @@ import {
   useCommandRegistry,
   useRegisterCommands,
 } from './commands';
+import { ClipsLibraryView } from './components/ClipsLibraryView';
 import { DevPanel } from './components/DevPanel';
 import { EditorView } from './components/EditorView';
 import { FirstRunNoticeModal } from './components/FirstRunNoticeModal';
@@ -237,6 +238,53 @@ function GlobalCommandsBridge({
   );
 }
 
+function ExportToastBridge({
+  locale,
+  lastExportEvent,
+  onOpenClips,
+}: {
+  locale: SupportedLocale;
+  lastExportEvent: { id: string; outputPath: string | null } | null;
+  onOpenClips: () => void;
+}) {
+  const { pushToast } = useToast();
+  const seenIdRef = useRef('');
+
+  useEffect(() => {
+    if (!lastExportEvent || seenIdRef.current === lastExportEvent.id) return;
+    seenIdRef.current = lastExportEvent.id;
+    const outPath = lastExportEvent.outputPath;
+    const folder = outPath
+      ? outPath.slice(0, Math.max(outPath.lastIndexOf('\\'), outPath.lastIndexOf('/')))
+      : null;
+
+    pushToast({
+      tone: 'accent',
+      title: t('clips.toastExportedTitle', undefined, locale),
+      description: t('clips.toastExportedBody', undefined, locale),
+      durationMs: 8000,
+      actions: [
+        ...(folder
+          ? [
+              {
+                label: t('clips.openFolder', undefined, locale),
+                onClick: () => {
+                  void commands.openExportFolder(folder);
+                },
+              },
+            ]
+          : []),
+        {
+          label: t('clips.toastViewClips', undefined, locale),
+          onClick: onOpenClips,
+        },
+      ],
+    });
+  }, [lastExportEvent, locale, onOpenClips, pushToast]);
+
+  return null;
+}
+
 export function App() {
   const [activeRoute, setActiveRoute] = useState<ShellRoute>('projects');
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
@@ -256,6 +304,12 @@ export function App() {
   const [jobActionError, setJobActionError] = useState<AppCommandError | null>(null);
   const [noticeSaving, setNoticeSaving] = useState(false);
   const [showNoticeFromSettings, setShowNoticeFromSettings] = useState(false);
+  const [prewarmSlowActive, setPrewarmSlowActive] = useState(false);
+  const [unseenClipsCount, setUnseenClipsCount] = useState(0);
+  const [lastExportToast, setLastExportToast] = useState<{
+    id: string;
+    outputPath: string | null;
+  } | null>(null);
 
   const locale: SupportedLocale = settings?.language === 'en' ? 'en' : 'id';
 
@@ -297,6 +351,14 @@ export function App() {
         if (setRes.status === 'ok') setSettings(setRes.data);
         if (prevCfg) setPreviewConfig(prevCfg);
         await refreshJobs();
+        if (typeof commands.getExportsUnseenCount === 'function') {
+          void commands
+            .getExportsUnseenCount()
+            .then((res) => {
+              if (res.status === 'ok') setUnseenClipsCount(res.data);
+            })
+            .catch(() => undefined);
+        }
         if (ovRes.status === 'ok') {
           setOverview(ovRes.data);
           // Automatic update check stays disabled until configured release channel exists
@@ -323,6 +385,27 @@ export function App() {
   useEffect(() => {
     let disposed = false;
     let unlistenFn: (() => void) | null = null;
+    if (typeof events?.prewarmStatusEvent?.listen === 'function') {
+      events.prewarmStatusEvent
+        .listen((ev) => {
+          if (disposed) return;
+          setPrewarmSlowActive(ev.payload.state === 'running');
+        })
+        .then((fn) => {
+          if (disposed) fn();
+          else unlistenFn = fn;
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      disposed = true;
+      if (unlistenFn) unlistenFn();
+    };
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlistenFn: (() => void) | null = null;
 
     if (typeof events?.jobEventPayload?.listen === 'function') {
       events.jobEventPayload
@@ -337,6 +420,13 @@ export function App() {
             payload.state === 'interrupted';
           if (isTerminal) {
             void refreshJobs();
+            if (payload.state === 'succeeded' && payload.kind === 'export') {
+              const outPath = payload.detail?.outputPath ?? null;
+              setLastExportToast({ id: payload.jobId, outputPath: outPath });
+              if (activeRoute !== 'clips') {
+                setUnseenClipsCount((prev) => prev + 1);
+              }
+            }
             if (payload.state === 'succeeded' && selectedProject?.id === payload.projectId) {
               void commands.getProject(payload.projectId).then((res) => {
                 if (!disposed && res.status === 'ok' && res.data) {
@@ -357,7 +447,7 @@ export function App() {
       disposed = true;
       if (unlistenFn) unlistenFn();
     };
-  }, [refreshJobs, selectedProject?.id]);
+  }, [activeRoute, refreshJobs, selectedProject?.id]);
 
   const handleStartGenerate = useCallback(
     async (projectId: string): Promise<JobRecord | null> => {
@@ -365,6 +455,14 @@ export function App() {
       const res = await commands.startGenerateJob(projectId);
       if (res.status === 'ok') {
         await refreshJobs();
+        if (typeof commands.getExportsUnseenCount === 'function') {
+          void commands
+            .getExportsUnseenCount()
+            .then((res) => {
+              if (res.status === 'ok') setUnseenClipsCount(res.data);
+            })
+            .catch(() => undefined);
+        }
         return res.data;
       }
       setJobActionError(res.error);
@@ -390,6 +488,14 @@ export function App() {
       const res = await commands.retryJob(jobId);
       if (res.status === 'ok') {
         await refreshJobs();
+        if (typeof commands.getExportsUnseenCount === 'function') {
+          void commands
+            .getExportsUnseenCount()
+            .then((res) => {
+              if (res.status === 'ok') setUnseenClipsCount(res.data);
+            })
+            .catch(() => undefined);
+        }
         return res.data;
       }
       setJobActionError(res.error);
@@ -474,19 +580,21 @@ export function App() {
     });
   }, []);
 
-  const healthState: ComponentHealthState = !overview
-    ? 'loading'
-    : (() => {
-        const required = overview.required_components;
-        const readyNames = new Set(
-          overview.diagnostics.components
-            .filter((c) => Boolean(c.current_version) && c.active_source !== 'missing')
-            .map((c) => c.component)
-        );
-        return required.length > 0 && required.every((name) => readyNames.has(name))
-          ? 'ready'
-          : 'warning';
-      })();
+  const healthState: ComponentHealthState = prewarmSlowActive
+    ? 'preparing'
+    : !overview
+      ? 'loading'
+      : (() => {
+          const required = overview.required_components;
+          const readyNames = new Set(
+            overview.diagnostics.components
+              .filter((c) => Boolean(c.current_version) && c.active_source !== 'missing')
+              .map((c) => c.component)
+          );
+          return required.length > 0 && required.every((name) => readyNames.has(name))
+            ? 'ready'
+            : 'warning';
+        })();
 
   const activeJob =
     jobs.find((j) => {
@@ -546,6 +654,11 @@ export function App() {
   return (
     <ThemeProvider>
       <ToastProvider locale={locale}>
+        <ExportToastBridge
+          locale={locale}
+          lastExportEvent={lastExportToast}
+          onOpenClips={() => handleSelectRoute('clips')}
+        />
         <CommandRegistryProvider activeScopes={activeScopes}>
           <GlobalCommandsBridge
             locale={locale}
@@ -571,6 +684,7 @@ export function App() {
               setSettingsSection('components');
             }}
             healthState={healthState}
+            clipsBadgeCount={unseenClipsCount}
             headerBreadcrumbs={headerBreadcrumbs}
             headerChipJob={headerChipJob}
             headerChipEvent={headerChipEvent}
@@ -693,6 +807,7 @@ export function App() {
                   locale={locale}
                   overview={overview}
                   settings={settings}
+                  workspaceRoot={wsStatus?.root ?? null}
                   jobs={jobs}
                   onNavigate={navigateLegacyTab}
                   onOpenProject={(proj) => {
@@ -749,10 +864,11 @@ export function App() {
                 />
               )}
               {activeRoute === 'clips' && (
-                <PlaceholderEmptyView
-                  kind="clips"
+                <ClipsLibraryView
                   locale={locale}
+                  workspaceRoot={wsStatus?.root ?? null}
                   onGoProjects={() => navigateLegacyTab('home')}
+                  onSeenUpdated={setUnseenClipsCount}
                 />
               )}
               {activeRoute === 'templates' && (

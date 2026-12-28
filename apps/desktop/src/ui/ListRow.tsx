@@ -4,6 +4,7 @@ export interface ListRowProps {
   title: ReactNode;
   meta?: ReactNode;
   thumbnail?: ReactNode;
+  thumbnailClassName?: string;
   durationBadge?: string;
   status?: ReactNode;
   actions?: ReactNode;
@@ -16,6 +17,7 @@ export function ListRow({
   title,
   meta,
   thumbnail,
+  thumbnailClassName = 'w-20 h-12 rounded-kw-sm bg-kw-raised border border-kw-border',
   durationBadge,
   status,
   actions,
@@ -52,7 +54,9 @@ export function ListRow({
         className="flex items-center gap-3.5 min-w-0 flex-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-accent rounded-kw-sm"
       >
         {(thumbnail !== undefined || durationBadge) && (
-          <div className="relative w-20 h-12 rounded-kw-sm bg-kw-raised border border-kw-border shrink-0 overflow-hidden flex items-center justify-center">
+          <div
+            className={`relative shrink-0 overflow-hidden flex items-center justify-center ${thumbnailClassName}`}
+          >
             {thumbnail}
             {durationBadge && (
               <span className="absolute bottom-1 right-1 px-1 py-px rounded-[4px] bg-kw-bg/90 text-kw-text font-mono kw-tnum text-[10px] leading-3">

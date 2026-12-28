@@ -34,6 +34,14 @@ vi.mock('../ipc/bindings', async () => {
       getSettingsOverview: vi.fn(),
       getAboutInfo: vi.fn(),
       listRecentProjects: vi.fn().mockResolvedValue({ status: 'ok', data: [] }),
+      listProjectsLibrary: vi.fn().mockResolvedValue({ status: 'ok', data: [] }),
+      listExports: vi.fn().mockResolvedValue({
+        status: 'ok',
+        data: { items: [], next_cursor: null, total_count: 0, unseen_count: 0 },
+      }),
+      getExportsUnseenCount: vi.fn().mockResolvedValue({ status: 'ok', data: 0 }),
+      markExportsSeen: vi.fn().mockResolvedValue({ status: 'ok', data: 0 }),
+      backfillExportThumbnails: vi.fn().mockResolvedValue({ status: 'ok', data: 0 }),
       listJobs: vi.fn().mockResolvedValue({ status: 'ok', data: [] }),
       listErrorEvents: vi.fn().mockResolvedValue({ status: 'ok', data: [] }),
       generateDiagnosticsReport: vi.fn().mockResolvedValue({
@@ -249,9 +257,9 @@ describe('M2.0 AppShell (Sidebar, persisted collapse, placeholders, Settings sec
     const remountedSidebar = await screen.findByTestId('app-sidebar');
     expect(remountedSidebar).toHaveAttribute('data-collapsed', 'true');
 
-    // Placeholder screens
+    // Real Hasil klip screen replaces M2.0 placeholder
     await user.click(screen.getByTestId('nav-clips'));
-    expect(await screen.findByTestId('placeholder-clips-view')).toHaveTextContent(
+    expect(await screen.findByTestId('clips-empty-state')).toHaveTextContent(
       'Belum ada hasil klip'
     );
 

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
@@ -347,7 +347,8 @@ describe('App startup DataRoot recovery', () => {
     });
 
     render(<App />);
-    const itemBtn = await screen.findByRole('button', { name: /Siap Diedit Dari Beranda/ });
+    const row = await screen.findByTestId('recent-project-proj-edited-1');
+    const itemBtn = within(row).getByRole('button', { name: 'Buka' });
     await user.click(itemBtn);
     expect(await screen.findByTestId('editor-view')).toHaveTextContent('Siap Diedit Dari Beranda');
   });
@@ -452,9 +453,9 @@ describe('App startup DataRoot recovery', () => {
     render(<App />);
     const modal = await screen.findByTestId('first-run-notice-modal');
     expect(screen.getByTestId('klypwise-logo-mark')).toBeInTheDocument();
-    expect(modal).toHaveTextContent('Gunakan hanya konten yang boleh kamu olah');
-    expect(modal).toHaveTextContent('Unduhan YouTube berjalan di PC kamu');
-    expect(modal).toHaveTextContent('Apa yang disalin oleh Diagnostik');
+    expect(modal).toHaveTextContent('Konten yang boleh diolah');
+    expect(modal).toHaveTextContent('Cara kerja di perangkat');
+    expect(modal).toHaveTextContent('Data Diagnostik');
 
     await user.click(screen.getByTestId('first-run-accept-btn'));
     await waitFor(() => {
@@ -556,7 +557,7 @@ describe('App startup DataRoot recovery', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('first-run-notice-modal')).not.toBeInTheDocument();
       expect(screen.queryByTestId('home-components-gate')).not.toBeInTheDocument();
-      expect(screen.getByText('Komponen inti siap digunakan (bawaan).')).toBeInTheDocument();
+      expect(screen.getByTestId('sidebar-health-indicator')).toHaveTextContent('Komponen siap');
     });
   });
 });

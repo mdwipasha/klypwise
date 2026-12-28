@@ -7,6 +7,7 @@ import {
   commands,
   ComponentsOverview,
   ProbeProjectResponse,
+  ProjectLibraryItem,
   ProjectRecord,
 } from '../ipc/bindings';
 
@@ -27,8 +28,11 @@ vi.mock('../ipc/bindings', async () => {
       probeYoutubeUrl: vi.fn(),
       cancelYoutubeProbe: vi.fn(),
       listRecentProjects: vi.fn(),
+      listProjectsLibrary: vi.fn(),
       deleteProject: vi.fn(),
+      deleteProjectWithStats: vi.fn(),
       deleteProjectDownloadData: vi.fn(),
+      deleteProjectDownloadDataWithStats: vi.fn(),
       retryJob: vi.fn(),
     },
   };
@@ -52,6 +56,18 @@ function buildSampleProject(overrides?: Partial<ProjectRecord>): ProjectRecord {
     composition_hash: null,
     created_at: 1_700_000_000,
     updated_at: 1_700_000_000,
+    ...overrides,
+  };
+}
+
+function buildLibraryItem(
+  project: ProjectRecord,
+  overrides?: Partial<Omit<ProjectLibraryItem, 'project'>>
+): ProjectLibraryItem {
+  return {
+    project,
+    thumbnail_rel_path: null,
+    download_bytes: 0,
     ...overrides,
   };
 }
@@ -136,14 +152,36 @@ function buildReadyOverview(): ComponentsOverview {
   };
 }
 
-describe('HomeView (M1.2 intake + probe + recent projects)', () => {
+describe('HomeView (M2.1 Beranda intake + probe + project library)', () => {
   const onNavigate = vi.fn();
 
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(commands.listRecentProjects).mockResolvedValue({ status: 'ok', data: [] });
+    vi.mocked(commands.listProjectsLibrary).mockResolvedValue({ status: 'ok', data: [] });
     vi.mocked(commands.cancelYoutubeProbe).mockResolvedValue({ status: 'ok', data: true });
     vi.mocked(commands.deleteProject).mockResolvedValue({ status: 'ok', data: true });
+    vi.mocked(commands.deleteProjectWithStats).mockResolvedValue({
+      status: 'ok',
+      data: { deleted: true, freed_bytes: 0 },
+    });
+  });
+
+  it('shows single-sentence empty state and focuses paste field when ready with no projects', async () => {
+    render(
+      <HomeView
+        locale="id"
+        overview={buildReadyOverview()}
+        settings={null}
+        onNavigate={onNavigate}
+      />
+    );
+
+    const empty = await screen.findByTestId('home-recent-empty');
+    expect(empty).toHaveTextContent('Belum ada proyek.');
+    await waitFor(() => {
+      expect(screen.getByLabelText('Link Video YouTube')).toHaveFocus();
+    });
   });
 
   it('trims whitespace on paste and submits trimmed URL', async () => {
@@ -224,7 +262,7 @@ describe('HomeView (M1.2 intake + probe + recent projects)', () => {
     });
   });
 
-  it('renders success card with metadata, embed/timecode preview mode, and disabled Lanjut hint', async () => {
+  it('renders inline result panel with metadata, preview chip, and Pilih rentang action', async () => {
     const user = userEvent.setup();
     const resEmbed = buildProbeResponse({
       suggested_start_seconds: 95,
@@ -244,11 +282,9 @@ describe('HomeView (M1.2 intake + probe + recent projects)', () => {
       },
     });
     vi.mocked(commands.probeYoutubeUrl).mockResolvedValueOnce({ status: 'ok', data: resEmbed });
-    vi.mocked(commands.listRecentProjects).mockResolvedValueOnce({ status: 'ok', data: [] });
-    vi.mocked(commands.listRecentProjects).mockResolvedValueOnce({
-      status: 'ok',
-      data: [resEmbed.project],
-    });
+    vi.mocked(commands.listProjectsLibrary)
+      .mockResolvedValueOnce({ status: 'ok', data: [] })
+      .mockResolvedValueOnce({ status: 'ok', data: [buildLibraryItem(resEmbed.project)] });
 
     const onOpenProject = vi.fn();
     render(
@@ -272,15 +308,14 @@ describe('HomeView (M1.2 intake + probe + recent projects)', () => {
     expect(card).toHaveTextContent('Studio Indo');
     expect(card).toHaveTextContent('01:02:03');
     expect(card).toHaveTextContent('Rekaman livestream');
-    expect(card).toHaveTextContent('Pratinjau: tersedia');
+    expect(card).toHaveTextContent('Pratinjau tersedia');
     expect(card).toHaveTextContent('Mulai disarankan: 01:35');
 
-    const lanjutBtn = screen.getByRole('button', { name: 'Lanjut' });
-    expect(lanjutBtn).toBeEnabled();
-    await user.click(lanjutBtn);
+    const nextBtn = within(card).getByRole('button', { name: 'Pilih rentang' });
+    expect(nextBtn).toBeEnabled();
+    await user.click(nextBtn);
     expect(onOpenProject).toHaveBeenCalledWith(resEmbed.project);
 
-    // Now test timecode_only preview label
     vi.mocked(commands.probeYoutubeUrl).mockResolvedValueOnce({
       status: 'ok',
       data: buildProbeResponse({
@@ -303,9 +338,7 @@ describe('HomeView (M1.2 intake + probe + recent projects)', () => {
     });
     await user.click(screen.getByRole('button', { name: 'Cek link' }));
     await waitFor(() => {
-      expect(screen.getByTestId('probe-result-card')).toHaveTextContent(
-        'Pratinjau: hanya timecode'
-      );
+      expect(screen.getByTestId('probe-result-card')).toHaveTextContent('Hanya timecode');
     });
   });
 
@@ -388,7 +421,7 @@ describe('HomeView (M1.2 intake + probe + recent projects)', () => {
         },
       });
       await user.click(screen.getByRole('button', { name: 'Cek link' }));
-      const banner = await screen.findByTestId('home-probe-error-banner');
+      const banner = await screen.findByTestId('shared-error-banner');
       expect(banner).toHaveTextContent(item.expectedSubstring);
     }
   });
@@ -426,16 +459,16 @@ describe('HomeView (M1.2 intake + probe + recent projects)', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Cek link' }));
 
-    const banner = await screen.findByTestId('home-probe-error-banner');
+    const banner = await screen.findByTestId('shared-error-banner');
     expect(banner).toHaveTextContent('E_NET_OFFLINE');
 
-    await user.click(screen.getByRole('button', { name: 'Coba Lagi' }));
+    await user.click(within(banner).getByRole('button', { name: 'Coba lagi' }));
     await waitFor(() => {
       expect(screen.getByTestId('probe-result-card')).toHaveTextContent('Podcast Episode 42');
     });
   });
 
-  it('lists recent projects and deletes one cleanly', async () => {
+  it('lists recent projects and deletes one via overflow menu confirm dialog showing freed size', async () => {
     const user = userEvent.setup();
     const p1 = buildSampleProject({
       id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -445,7 +478,17 @@ describe('HomeView (M1.2 intake + probe + recent projects)', () => {
       id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
       title: 'Proyek B',
     });
-    vi.mocked(commands.listRecentProjects).mockResolvedValue({ status: 'ok', data: [p1, p2] });
+    vi.mocked(commands.listProjectsLibrary).mockResolvedValue({
+      status: 'ok',
+      data: [
+        buildLibraryItem(p1, { download_bytes: 120 * 1024 * 1024 }),
+        buildLibraryItem(p2, { download_bytes: 0 }),
+      ],
+    });
+    vi.mocked(commands.deleteProjectWithStats).mockResolvedValue({
+      status: 'ok',
+      data: { deleted: true, freed_bytes: 120 * 1024 * 1024 },
+    });
 
     render(
       <HomeView
@@ -461,11 +504,17 @@ describe('HomeView (M1.2 intake + probe + recent projects)', () => {
       expect(screen.getByText('Proyek B')).toBeInTheDocument();
     });
 
-    const rowA = screen.getByTestId(`recent-project-${p1.id}`);
-    await user.click(within(rowA).getByRole('button', { name: 'Hapus' }));
+    await user.click(screen.getByTestId(`project-menu-btn-${p1.id}`));
+    await user.click(await screen.findByRole('menuitem', { name: 'Hapus proyek' }));
+
+    const dialog = await screen.findByTestId('confirm-delete-project-dialog');
+    expect(dialog).toHaveTextContent('Proyek A');
+    expect(dialog).toHaveTextContent('120');
+
+    await user.click(screen.getByTestId('confirm-delete-project-btn'));
 
     await waitFor(() => {
-      expect(commands.deleteProject).toHaveBeenCalledWith(p1.id);
+      expect(commands.deleteProjectWithStats).toHaveBeenCalledWith(p1.id);
       expect(screen.queryByText('Proyek A')).not.toBeInTheDocument();
       expect(screen.getByText('Proyek B')).toBeInTheDocument();
     });
@@ -520,7 +569,7 @@ describe('HomeView (M1.2 intake + probe + recent projects)', () => {
     expect(container.querySelector('b')).toBeNull();
   });
 
-  it('shows status badges, interrupted Ulangi button, and Hapus data unduhan keeping project', async () => {
+  it('shows M2.1 status chips, interrupted Ulangi button, and Hapus data unduhan keeping project', async () => {
     const user = userEvent.setup();
     const pDownloaded = buildSampleProject({
       id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
@@ -537,13 +586,10 @@ describe('HomeView (M1.2 intake + probe + recent projects)', () => {
       range_start_ms: 10_000,
       range_end_ms: 70_000,
     });
-    const pEdited = buildSampleProject({
+    const pProbed = buildSampleProject({
       id: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
-      title: 'Klip Diedit',
-      status: 'edited',
-      range_start_ms: 10_000,
-      range_end_ms: 70_000,
-      composition_hash: 'b'.repeat(64),
+      title: 'Klip Pilih Rentang',
+      status: 'probed',
     });
     const jobs = [
       {
@@ -562,16 +608,23 @@ describe('HomeView (M1.2 intake + probe + recent projects)', () => {
         finished_at: 1_700_000_010,
       },
     ];
-    vi.mocked(commands.listRecentProjects).mockResolvedValue({
+    vi.mocked(commands.listProjectsLibrary).mockResolvedValue({
       status: 'ok',
-      data: [pDownloaded, pEdited, pInterrupted],
+      data: [
+        buildLibraryItem(pDownloaded, { download_bytes: 64 * 1024 * 1024 }),
+        buildLibraryItem(pProbed),
+        buildLibraryItem(pInterrupted),
+      ],
     });
-    vi.mocked(commands.deleteProjectDownloadData).mockResolvedValue({
+    vi.mocked(commands.deleteProjectDownloadDataWithStats).mockResolvedValue({
       status: 'ok',
       data: {
-        ...pDownloaded,
-        status: 'ranged',
-        composition_hash: null,
+        project: {
+          ...pDownloaded,
+          status: 'ranged',
+          composition_hash: null,
+        },
+        freed_bytes: 64 * 1024 * 1024,
       },
     });
     const onRetryJob = vi.fn().mockResolvedValue(undefined);
@@ -593,9 +646,11 @@ describe('HomeView (M1.2 intake + probe + recent projects)', () => {
       expect(screen.getByTestId(`project-status-badge-${pDownloaded.id}`)).toHaveTextContent(
         'Siap diedit'
       );
-      expect(screen.getByTestId(`project-status-badge-${pEdited.id}`)).toHaveTextContent('Diedit');
+      expect(screen.getByTestId(`project-status-badge-${pProbed.id}`)).toHaveTextContent(
+        'Pilih rentang'
+      );
       expect(screen.getByTestId(`project-status-badge-${pInterrupted.id}`)).toHaveTextContent(
-        'Terhenti'
+        'Terputus'
       );
     });
 
@@ -605,28 +660,84 @@ describe('HomeView (M1.2 intake + probe + recent projects)', () => {
       expect(onOpenProject).toHaveBeenCalledWith(pInterrupted);
     });
 
-    await user.click(screen.getByTestId(`delete-download-data-${pDownloaded.id}`));
-    expect(screen.getByTestId(`delete-download-confirm-${pDownloaded.id}`)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Ya, hapus data unduhan' }));
+    await user.click(screen.getByTestId(`project-menu-btn-${pDownloaded.id}`));
+    await user.click(await screen.findByRole('menuitem', { name: 'Hapus data unduhan' }));
+
+    const dialog = await screen.findByTestId('confirm-delete-download-dialog');
+    expect(dialog).toHaveTextContent('64');
+    await user.click(screen.getByTestId('confirm-delete-download-btn'));
 
     await waitFor(() => {
-      expect(commands.deleteProjectDownloadData).toHaveBeenCalledWith(pDownloaded.id);
+      expect(commands.deleteProjectDownloadDataWithStats).toHaveBeenCalledWith(pDownloaded.id);
       expect(screen.getByTestId(`project-status-badge-${pDownloaded.id}`)).toHaveTextContent(
-        'Rentang siap'
+        'Pilih rentang'
       );
       expect(screen.getByText('Klip Selesai Unduh')).toBeInTheDocument();
     });
   });
 
-  it('shows bundled components as Siap without gate when ready, and shows "Pasang komponen dulu" with Perbaiki CTA when missing', async () => {
+  it('supports sort toggle, keyboard navigation (ArrowDown/Enter/Delete), and pagination for >100 rows', async () => {
+    const user = userEvent.setup();
+    const manyItems = Array.from({ length: 105 }, (_, i) =>
+      buildLibraryItem(
+        buildSampleProject({
+          id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+          title: `Proyek Urut ${String(i + 1).padStart(3, '0')}`,
+        })
+      )
+    );
+    vi.mocked(commands.listProjectsLibrary).mockResolvedValue({ status: 'ok', data: manyItems });
+
+    const onOpenProject = vi.fn();
+    render(
+      <HomeView
+        locale="id"
+        overview={buildReadyOverview()}
+        settings={null}
+        onNavigate={onNavigate}
+        onOpenProject={onOpenProject}
+      />
+    );
+
+    await screen.findByTestId('home-load-more-projects');
+    expect(screen.getByTestId('home-load-more-projects')).toHaveTextContent('65');
+
+    // Toggle sort mode from terbaru -> nama
+    const sortToggle = screen.getByTestId('home-sort-toggle');
+    expect(sortToggle).toHaveTextContent('terbaru');
+    await user.click(sortToggle);
+    await waitFor(() => {
+      expect(commands.listProjectsLibrary).toHaveBeenCalledWith('name');
+      expect(sortToggle).toHaveTextContent('nama');
+    });
+
+    // Keyboard navigation on listbox: ArrowDown selects row 0, Enter opens it, Delete opens confirm dialog
+    const listbox = screen.getByRole('listbox', { name: 'Proyek terakhir' });
+    listbox.focus();
+    await user.keyboard('{ArrowDown}{Enter}');
+    expect(onOpenProject).toHaveBeenCalledWith(manyItems[0].project);
+
+    await user.keyboard('{Delete}');
+    expect(await screen.findByTestId('confirm-delete-project-dialog')).toHaveTextContent(
+      manyItems[0].project.title
+    );
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('confirm-delete-project-dialog')).not.toBeInTheDocument();
+    });
+
+    // Load more rows button increases visible rows
+    await user.click(screen.getByTestId('home-load-more-projects'));
+    expect(screen.getByTestId('home-load-more-projects')).toHaveTextContent('25');
+  });
+
+  it('hides gate when ready and shows "Pasang komponen dulu" Banner with Perbaiki CTA when missing', async () => {
     const user = userEvent.setup();
     const readyOverview = buildReadyOverview();
     const readyView = render(
       <HomeView locale="id" overview={readyOverview} settings={null} onNavigate={onNavigate} />
     );
     expect(readyView.queryByTestId('home-components-gate')).not.toBeInTheDocument();
-    expect(readyView.container).toHaveTextContent('Siap');
-    expect(readyView.container).toHaveTextContent('Komponen inti siap digunakan');
     readyView.unmount();
 
     const missingOverview = buildReadyOverview();
@@ -640,8 +751,7 @@ describe('HomeView (M1.2 intake + probe + recent projects)', () => {
 
     const gate = screen.getByTestId('home-components-gate');
     expect(gate).toHaveTextContent('Pasang komponen dulu');
-    const gateBtn = screen.getByTestId('home-gate-components-btn');
-    expect(gateBtn).toHaveTextContent('Perbaiki');
+    const gateBtn = within(gate).getByRole('button', { name: 'Perbaiki' });
     expect(screen.getByLabelText('Link Video YouTube')).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Cek link' })).toBeDisabled();
 

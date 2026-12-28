@@ -168,10 +168,20 @@ async function installMockTauriIpc(page: Page): Promise<void> {
               third_party_notices: 'Notices',
               components: [],
             };
+          case 'list_projects_library':
+            return [];
           case 'list_recent_projects':
             return [];
           case 'list_jobs':
             return [];
+          case 'get_exports_unseen_count':
+            return 0;
+          case 'mark_exports_seen':
+            return 0;
+          case 'backfill_export_thumbnails':
+            return 0;
+          case 'list_exports':
+            return { items: [], next_cursor: null, total_count: 0, unseen_count: 0 };
           case 'list_error_events':
             return [];
           case 'generate_diagnostics_report':
@@ -299,19 +309,39 @@ test.describe('M2.0 Design System Gallery & Bundled Font Isolation', () => {
     await expect(gallery).toBeVisible();
     await expect(page.getByText('Galeri Komponen UI (DEV)')).toBeVisible();
 
-    // Baseline 1: Top gallery viewport (tokens, buttons, inputs)
-    await expect(page).toHaveScreenshot('gallery-overview.png');
+    // Split per-primitive/state snapshots so any visual diff points to a single component.
+    await expect(page.getByTestId('gallery-section-logo-tokens')).toHaveScreenshot(
+      'primitive-logo-tokens.png'
+    );
+    await expect(page.getByTestId('gallery-section-buttons')).toHaveScreenshot(
+      'primitive-buttons.png'
+    );
+    await expect(page.getByTestId('gallery-section-inputs')).toHaveScreenshot(
+      'primitive-inputs.png'
+    );
+    await expect(page.getByTestId('gallery-section-controls')).toHaveScreenshot(
+      'primitive-controls.png'
+    );
+    await expect(page.getByTestId('gallery-section-list-banner-ops')).toHaveScreenshot(
+      'primitive-list-banner-ops.png'
+    );
+    await expect(page.getByTestId('gallery-section-overlays-empty')).toHaveScreenshot(
+      'primitive-overlays-empty.png'
+    );
 
-    // Scroll to lower primitives (ListRow, Banner, OperationPanel, EmptyState, Skeleton)
-    await page.getByTestId('gallery-trigger-toast').scrollIntoViewIfNeeded();
-    await expect(page).toHaveScreenshot('gallery-lower.png');
+    // Interactive Dialog state baseline
+    await page.getByTestId('gallery-open-dialog').click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(page).toHaveScreenshot('state-dialog.png');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toBeHidden();
 
-    // Interactive Toast & Command Palette (Ctrl+K) baseline
+    // Interactive Toast + Command Palette (Ctrl+K) state baseline
     await page.getByTestId('gallery-trigger-toast').click();
     await expect(page.getByText('Notifikasi contoh berhasil ditampilkan')).toBeVisible();
     await page.keyboard.press('Control+k');
     await expect(page.getByTestId('command-palette')).toBeVisible();
-    await expect(page).toHaveScreenshot('command-palette.png');
+    await expect(page).toHaveScreenshot('state-command-palette.png');
 
     expect(pageErrors).toEqual([]);
     expect(externalRequests).toEqual([]);

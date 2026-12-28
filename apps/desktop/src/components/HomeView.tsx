@@ -1,5 +1,16 @@
 import { SupportedLocale, t } from '@klypwise/i18n';
-import { ClipboardEvent, FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { convertFileSrc } from '@tauri-apps/api/core';
+import { ArrowUpDown, Film, MoreVertical, Trash2 } from 'lucide-react';
+import {
+  ClipboardEvent,
+  FormEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   AppCommandError,
   commands,
@@ -7,11 +18,25 @@ import {
   events,
   JobRecord,
   ProbeProjectResponse,
+  ProjectLibraryItem,
   ProjectRecord,
   SettingsOverview,
 } from '../ipc/bindings';
-import { formatDurationHms } from '../utils/format';
-import { ErrorBanner, ErrorBannerAction, toErrorBannerModel } from './ErrorBanner';
+import {
+  Banner,
+  Button,
+  Chip,
+  Dialog,
+  ErrorBannerAction,
+  IconButton,
+  Input,
+  ListRow,
+  Menu,
+  Panel,
+  Skeleton,
+  toErrorBannerModel,
+} from '../ui';
+import { formatBytesHuman, formatDurationHms } from '../utils/format';
 
 export type NavTab = 'home' | 'components' | 'diagnostics' | 'settings' | 'about';
 
@@ -19,6 +44,7 @@ interface HomeViewProps {
   locale: SupportedLocale;
   overview: ComponentsOverview | null;
   settings: SettingsOverview | null;
+  workspaceRoot?: string | null;
   jobs?: JobRecord[];
   onNavigate: (tab: NavTab) => void;
   onOpenProject?: (project: ProjectRecord) => void;
@@ -26,11 +52,66 @@ interface HomeViewProps {
 }
 
 const RETRYABLE_PROBE_CODES = new Set(['E_NET_OFFLINE', 'E_NET_TIMEOUT', 'E_YT_RATE_LIMITED']);
+const INITIAL_VISIBLE_ROWS = 40;
+const LOAD_MORE_STEP = 40;
+
+function toLocalAssetUrl(
+  workspaceRoot: string | null | undefined,
+  relPath: string | null | undefined
+): string | null {
+  if (!relPath) return null;
+  if (!workspaceRoot) return convertFileSrc(relPath);
+  const sep = workspaceRoot.includes('\\') ? '\\' : '/';
+  const cleanRoot = workspaceRoot.replace(/[\\/]+$/, '');
+  const cleanRel = relPath.replace(/\//g, sep).replace(/^[\\/]+/, '');
+  return convertFileSrc(`${cleanRoot}${sep}${cleanRel}`);
+}
+
+function ProjectThumb({
+  src,
+  durationSeconds,
+  className = 'w-24 h-[54px]',
+  alt = '',
+}: {
+  src: string | null;
+  durationSeconds: number;
+  className?: string;
+  alt?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  return (
+    <div
+      className={`relative shrink-0 rounded-kw-sm overflow-hidden bg-kw-raised border border-kw-border-subtle flex items-center justify-center ${className}`}
+    >
+      {src && !failed ? (
+        <img
+          src={src}
+          alt={alt}
+          className="w-full h-full object-cover"
+          loading="lazy"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <Film size={16} strokeWidth={1.5} className="text-kw-text-muted" aria-hidden="true" />
+      )}
+      {durationSeconds > 0 && (
+        <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded-[4px] bg-kw-bg/90 text-kw-text font-mono kw-tnum text-[10px] leading-none">
+          {formatDurationHms(durationSeconds)}
+        </span>
+      )}
+    </div>
+  );
+}
 
 export function HomeView({
   locale,
   overview,
-  settings,
+  workspaceRoot,
   jobs = [],
   onNavigate,
   onOpenProject,
@@ -42,12 +123,22 @@ export function HomeView({
   const [probeError, setProbeError] = useState<AppCommandError | null>(null);
   const [probeResult, setProbeResult] = useState<ProbeProjectResponse | null>(null);
   const [cancelledNotice, setCancelledNotice] = useState(false);
-  const [recentProjects, setRecentProjects] = useState<ProjectRecord[]>([]);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [confirmDeleteDownloadId, setConfirmDeleteDownloadId] = useState<string | null>(null);
-  const [deletingDownloadId, setDeletingDownloadId] = useState<string | null>(null);
+
+  const [projects, setProjects] = useState<ProjectLibraryItem[]>([]);
+  const [loadingProjects, setLoadingProjects] = useState(true);
+  const [sortMode, setSortMode] = useState<'recent' | 'name'>('recent');
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_ROWS);
+  const [selectedRowIdx, setSelectedRowIdx] = useState<number>(-1);
+
+  const [confirmDeleteDownload, setConfirmDeleteDownload] = useState<ProjectLibraryItem | null>(
+    null
+  );
+  const [confirmDeleteProject, setConfirmDeleteProject] = useState<ProjectLibraryItem | null>(null);
+  const [deletingDownload, setDeletingDownload] = useState(false);
+  const [deletingProject, setDeletingProject] = useState(false);
   const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
 
+  const urlInputRef = useRef<HTMLInputElement | null>(null);
   const activeRequestIdRef = useRef<string | null>(null);
   const timerStartRef = useRef<number | null>(null);
 
@@ -59,40 +150,71 @@ export function HomeView({
   );
   const allReady = required.length > 0 && required.every((name) => installedNames.has(name));
 
-  const loadRecentProjects = useCallback(async () => {
+  const loadProjects = useCallback(async (sort: 'recent' | 'name') => {
     try {
-      const res = await commands.listRecentProjects();
-      if (res.status === 'ok') {
-        setRecentProjects(res.data);
+      try {
+        if (typeof commands.listProjectsLibrary === 'function') {
+          const res = await commands.listProjectsLibrary(sort);
+          if (res && res.status === 'ok' && Array.isArray(res.data)) {
+            setProjects(res.data);
+            return;
+          }
+        }
+      } catch {
+        // Fall back to listRecentProjects when library IPC is unavailable in isolated tests
+      }
+      if (typeof commands.listRecentProjects === 'function') {
+        const fallback = await commands.listRecentProjects();
+        if (fallback && fallback.status === 'ok' && Array.isArray(fallback.data)) {
+          const items: ProjectLibraryItem[] = fallback.data.map((project) => ({
+            project,
+            thumbnail_rel_path: null,
+            download_bytes: 0,
+          }));
+          if (sort === 'name') {
+            items.sort((a, b) =>
+              a.project.title.toLowerCase().localeCompare(b.project.title.toLowerCase())
+            );
+          }
+          setProjects(items);
+        }
       }
     } catch {
       // Non-fatal in test/startup transitions
+    } finally {
+      setLoadingProjects(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadRecentProjects();
-  }, [loadRecentProjects]);
+    void loadProjects(sortMode);
+  }, [loadProjects, sortMode]);
+
+  useEffect(() => {
+    // Auto-focus URL paste field when user has no projects yet.
+    if (!loadingProjects && projects.length === 0 && allReady) {
+      urlInputRef.current?.focus();
+    }
+  }, [loadingProjects, projects.length, allReady]);
 
   useEffect(() => {
     let disposed = false;
     let unlistenFn: (() => void) | null = null;
 
-    events.probeProgressEvent
-      .listen((ev) => {
-        if (disposed) return;
-        if (activeRequestIdRef.current && ev.payload.request_id === activeRequestIdRef.current) {
-          setElapsedMs((prev) => Math.max(prev, ev.payload.elapsed_ms));
-        }
-      })
-      .then((fn) => {
-        if (disposed) {
-          fn();
-        } else {
-          unlistenFn = fn;
-        }
-      })
-      .catch(() => undefined);
+    if (typeof events?.probeProgressEvent?.listen === 'function') {
+      events.probeProgressEvent
+        .listen((ev) => {
+          if (disposed) return;
+          if (activeRequestIdRef.current && ev.payload.request_id === activeRequestIdRef.current) {
+            setElapsedMs((prev) => Math.max(prev, ev.payload.elapsed_ms));
+          }
+        })
+        .then((fn) => {
+          if (disposed) fn();
+          else unlistenFn = fn;
+        })
+        .catch(() => undefined);
+    }
 
     return () => {
       disposed = true;
@@ -108,9 +230,7 @@ export function HomeView({
         setElapsedMs(Date.now() - timerStartRef.current);
       }
     }, 250);
-    return () => {
-      window.clearInterval(handle);
-    };
+    return () => window.clearInterval(handle);
   }, [isProbing]);
 
   const runProbe = useCallback(
@@ -135,7 +255,7 @@ export function HomeView({
         if (res.status === 'ok') {
           setProbeResult(res.data);
           setProbeError(null);
-          await loadRecentProjects();
+          await loadProjects(sortMode);
         } else if (res.error.message_key === 'home.probeCancelled') {
           setCancelledNotice(true);
         } else {
@@ -158,7 +278,7 @@ export function HomeView({
         setIsProbing(false);
       }
     },
-    [allReady, loadRecentProjects]
+    [allReady, loadProjects, sortMode]
   );
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
@@ -180,29 +300,52 @@ export function HomeView({
     await commands.cancelYoutubeProbe(reqId).catch(() => undefined);
   };
 
-  const handleDeleteProject = async (projectId: string) => {
-    setDeletingId(projectId);
+  const handleConfirmDeleteProject = async () => {
+    if (!confirmDeleteProject) return;
+    const projectId = confirmDeleteProject.project.id;
+    setDeletingProject(true);
     try {
-      const res = await commands.deleteProject(projectId);
-      if (res.status === 'ok' && res.data) {
-        setRecentProjects((prev) => prev.filter((p) => p.id !== projectId));
+      let deleted = false;
+      if (typeof commands.deleteProjectWithStats === 'function') {
+        const res = await commands.deleteProjectWithStats(projectId);
+        deleted = res.status === 'ok' && res.data.deleted;
+      } else {
+        const res = await commands.deleteProject(projectId);
+        deleted = res.status === 'ok' && res.data;
+      }
+      if (deleted) {
+        setProjects((prev) => prev.filter((item) => item.project.id !== projectId));
         setProbeResult((prev) => (prev && prev.project.id === projectId ? null : prev));
+        setConfirmDeleteProject(null);
       }
     } finally {
-      setDeletingId(null);
+      setDeletingProject(false);
     }
   };
 
-  const handleConfirmDeleteDownload = async (projectId: string) => {
-    setDeletingDownloadId(projectId);
+  const handleConfirmDeleteDownload = async () => {
+    if (!confirmDeleteDownload) return;
+    const projectId = confirmDeleteDownload.project.id;
+    setDeletingDownload(true);
     try {
-      const res = await commands.deleteProjectDownloadData(projectId);
-      if (res.status === 'ok') {
-        setRecentProjects((prev) => prev.map((p) => (p.id === projectId ? res.data : p)));
-        setConfirmDeleteDownloadId(null);
+      let updated: ProjectRecord | null = null;
+      if (typeof commands.deleteProjectDownloadDataWithStats === 'function') {
+        const res = await commands.deleteProjectDownloadDataWithStats(projectId);
+        if (res.status === 'ok') updated = res.data.project;
+      } else {
+        const res = await commands.deleteProjectDownloadData(projectId);
+        if (res.status === 'ok') updated = res.data;
+      }
+      if (updated) {
+        setProjects((prev) =>
+          prev.map((item) =>
+            item.project.id === projectId ? { ...item, project: updated, download_bytes: 0 } : item
+          )
+        );
+        setConfirmDeleteDownload(null);
       }
     } finally {
-      setDeletingDownloadId(null);
+      setDeletingDownload(false);
     }
   };
 
@@ -220,414 +363,516 @@ export function HomeView({
     }
   };
 
-  const errorBannerModel = probeError
-    ? (() => {
-        const actions: ErrorBannerAction[] = [];
-        if (RETRYABLE_PROBE_CODES.has(probeError.code)) {
-          actions.push({
-            label: t('home.retryButton', undefined, locale),
-            variant: 'primary',
-            onClick: () => void runProbe(urlInput),
-          });
-        }
-        if (probeError.code === 'E_COMPONENT_MISSING') {
-          actions.push({
-            label: t('home.goComponents', undefined, locale),
-            variant: 'primary',
-            onClick: () => onNavigate('components'),
-          });
-        }
-        return toErrorBannerModel(probeError, locale, actions);
-      })()
-    : null;
+  const errorBannerModel = useMemo(() => {
+    if (!probeError) return null;
+    const actions: ErrorBannerAction[] = [];
+    if (RETRYABLE_PROBE_CODES.has(probeError.code)) {
+      actions.push({
+        label: t('home.retryButton', undefined, locale),
+        variant: 'primary',
+        onClick: () => void runProbe(urlInput),
+      });
+    }
+    if (probeError.code === 'E_COMPONENT_MISSING') {
+      actions.push({
+        label: t('home.goComponents', undefined, locale),
+        variant: 'primary',
+        onClick: () => onNavigate('components'),
+      });
+    }
+    return toErrorBannerModel(probeError, locale, actions);
+  }, [locale, onNavigate, probeError, runProbe, urlInput]);
 
-  const elapsedSeconds = Math.max(0, Math.floor(elapsedMs / 1000));
+  const sortedVisible = useMemo(() => projects.slice(0, visibleLimit), [projects, visibleLimit]);
+  const remainingCount = Math.max(0, projects.length - sortedVisible.length);
+
+  const probeResultThumbRel = useMemo(() => {
+    if (!probeResult) return null;
+    const found = projects.find((item) => item.project.id === probeResult.project.id);
+    return found?.thumbnail_rel_path ?? null;
+  }, [probeResult, projects]);
+
+  const handleListKeyDown = (ev: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (sortedVisible.length === 0) return;
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      setSelectedRowIdx((prev) => Math.min(sortedVisible.length - 1, prev + 1));
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      setSelectedRowIdx((prev) => Math.max(0, prev <= 0 ? 0 : prev - 1));
+    } else if (ev.key === 'Enter' && selectedRowIdx >= 0) {
+      const target = sortedVisible[selectedRowIdx];
+      if (target) {
+        ev.preventDefault();
+        onOpenProject?.(target.project);
+      }
+    } else if (ev.key === 'Delete' && selectedRowIdx >= 0) {
+      const target = sortedVisible[selectedRowIdx];
+      if (target) {
+        ev.preventDefault();
+        setConfirmDeleteProject(target);
+      }
+    }
+  };
 
   return (
-    <section className="space-y-4">
-      <div className="bg-slate-900/70 border border-slate-700/70 rounded-xl p-5 space-y-4">
-        <div>
-          <h2 className="text-lg font-semibold text-white">{t('home.title', undefined, locale)}</h2>
-          <p className="text-sm text-slate-300 leading-relaxed">
-            {t('home.subtitle', undefined, locale)}
-          </p>
-        </div>
+    <div className="max-w-[900px] mx-auto py-8 px-2 space-y-6">
+      {/* Hero heading + subtitle matching Beranda@2x.png */}
+      <header className="space-y-1">
+        <h1 className="text-[24px] leading-8 font-semibold tracking-[-0.02em] text-kw-text">
+          {t('home.title', undefined, locale)}
+        </h1>
+        <p className="text-[13px] leading-5 text-kw-text-muted">
+          {t('home.subtitle', undefined, locale)}
+        </p>
+      </header>
 
-        {!allReady && (
-          <div
-            data-testid="home-components-gate"
-            className="bg-amber-950/60 border border-amber-700/80 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3"
-          >
-            <div className="space-y-1">
-              <div className="text-sm font-semibold text-amber-200">
-                {t('home.componentsGateTitle', undefined, locale)}
-              </div>
-              <p className="text-xs text-amber-100/90 leading-relaxed">
-                {t('home.componentsGateBody', undefined, locale)}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('components')}
-              data-testid="home-gate-components-btn"
-              className="bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold px-3.5 py-2 rounded-lg transition shrink-0"
-            >
-              {t('home.componentsGateButton', undefined, locale)}
-            </button>
-          </div>
-        )}
+      {/* Component-readiness gate banner (restyled M1.9 guard) */}
+      {!allReady && overview !== null && (
+        <Banner
+          tone="warning"
+          locale={locale}
+          testId="home-components-gate"
+          error={{
+            code: 'E_COMPONENT_MISSING',
+            title: t('home.componentsGateTitle', undefined, locale),
+            message: t('home.componentsGateBody', undefined, locale),
+            actions: [
+              {
+                label: t('home.componentsGateButton', undefined, locale),
+                variant: 'primary',
+                onClick: () => onNavigate('components'),
+              },
+            ],
+          }}
+        />
+      )}
 
-        <form onSubmit={handleSubmit} className="space-y-3">
-          <label htmlFor="youtube-url-input" className="block text-xs font-medium text-slate-300">
-            {t('home.urlLabel', undefined, locale)}
-          </label>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              id="youtube-url-input"
-              data-testid="home-url-input"
-              type="text"
-              value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
-              onPaste={handlePaste}
-              placeholder={t('home.urlPlaceholder', undefined, locale)}
-              disabled={isProbing || !allReady}
-              className="flex-1 bg-slate-950/90 border border-slate-700 focus:border-indigo-500 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none disabled:opacity-60"
-            />
-            <button
-              type="submit"
-              disabled={isProbing || !allReady || !urlInput.trim()}
-              className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-medium px-4 py-2 rounded-lg transition"
-            >
-              {isProbing
-                ? t('home.checkingButton', undefined, locale)
-                : t('home.checkLinkButton', undefined, locale)}
-            </button>
-          </div>
-        </form>
-
-        {isProbing && (
-          <div
-            data-testid="probe-loading"
-            className="bg-slate-950/80 border border-indigo-700/60 rounded-lg p-3 space-y-2"
-          >
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="text-indigo-200 font-medium">
-                {t('stage.probe', undefined, locale)}
-              </span>
-              <span data-testid="probe-elapsed" className="text-slate-300 font-mono">
-                {t('home.elapsedSeconds', { seconds: elapsedSeconds }, locale)}
-              </span>
-            </div>
-            <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
-              <div className="h-full w-1/3 bg-indigo-500 animate-pulse rounded-full" />
-            </div>
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => void handleCancelProbe()}
-                className="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-medium px-3 py-1 rounded transition"
-              >
-                {t('home.cancelProbe', undefined, locale)}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {cancelledNotice && !isProbing && !probeError && (
-          <div className="bg-slate-800/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-300">
-            {t('home.probeCancelled', undefined, locale)}
-          </div>
-        )}
-
-        {errorBannerModel && (
-          <ErrorBanner
-            error={errorBannerModel}
-            locale={locale}
-            onOpenDiagnostics={() => onNavigate('diagnostics')}
-            testId="home-probe-error-banner"
+      {/* Hero paste bar (44 px) + primary Cek link button */}
+      <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row items-stretch gap-3">
+        <div className="flex-1 min-w-0">
+          <Input
+            ref={urlInputRef}
+            id="youtube-url-input"
+            data-testid="home-url-input"
+            aria-label={t('home.urlLabel', undefined, locale)}
+            size="44"
+            type="text"
+            value={urlInput}
+            onChange={(e) => setUrlInput(e.target.value)}
+            onPaste={handlePaste}
+            placeholder={t('home.urlPlaceholder', undefined, locale)}
+            disabled={isProbing || !allReady}
           />
-        )}
+        </div>
+        <Button
+          type="submit"
+          variant="primary"
+          size="44"
+          loading={isProbing}
+          disabled={isProbing || !allReady || !urlInput.trim()}
+          className="px-6 shrink-0"
+        >
+          {isProbing
+            ? t('home.checkingButton', undefined, locale)
+            : t('home.checkLinkButton', undefined, locale)}
+        </Button>
+      </form>
 
-        {probeResult && !isProbing && (
-          <div
-            data-testid="probe-result-card"
-            className="bg-slate-950/80 border border-emerald-800/60 rounded-xl p-4 space-y-3"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wide text-emerald-300">
-                {t('home.resultHeading', undefined, locale)}
-              </span>
-              <span
-                className={`px-2 py-0.5 rounded text-xs font-medium border ${
-                  probeResult.probe_info.preview_mode === 'embed'
-                    ? 'bg-emerald-950/70 text-emerald-300 border-emerald-700'
-                    : 'bg-amber-950/70 text-amber-300 border-amber-700'
-                }`}
-              >
-                {probeResult.probe_info.preview_mode === 'embed'
-                  ? t('home.previewAvailable', undefined, locale)
-                  : t('home.previewTimecodeOnly', undefined, locale)}
-              </span>
-            </div>
+      {/* Inline probe loading state */}
+      {isProbing && (
+        <Panel data-testid="probe-loading" padding="md" className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <span
+              data-testid="probe-elapsed"
+              className="text-[13px] font-mono kw-tnum text-kw-text"
+            >
+              {t('home.elapsedSeconds', { seconds: Math.floor(elapsedMs / 1000) }, locale)}
+            </span>
+            <Button variant="secondary" size="28" onClick={() => void handleCancelProbe()}>
+              {t('home.cancelProbe', undefined, locale)}
+            </Button>
+          </div>
+          <div className="h-1.5 w-full rounded-kw-full bg-kw-raised overflow-hidden">
+            <div className="h-full w-1/3 rounded-kw-full bg-kw-accent animate-pulse" />
+          </div>
+        </Panel>
+      )}
 
-            <div className="space-y-1">
-              <h3 className="text-base font-semibold text-white break-words">
-                {probeResult.probe_info.title}
-              </h3>
-              <p className="text-xs text-slate-300">
-                {t('home.channelLabel', undefined, locale)}:{' '}
-                <span className="text-slate-100 font-medium">{probeResult.probe_info.channel}</span>
-              </p>
-            </div>
+      {/* Cancelled notice */}
+      {cancelledNotice && !isProbing && (
+        <p className="text-[12px] text-kw-text-muted">
+          {t('home.probeCancelled', undefined, locale)}
+        </p>
+      )}
 
-            <div className="flex flex-wrap gap-3 text-xs text-slate-300">
-              <span>
-                {t('home.durationLabel', undefined, locale)}:{' '}
-                <strong className="text-slate-100 font-mono">
-                  {formatDurationHms(probeResult.probe_info.duration_seconds)}
-                </strong>
-              </span>
-              <span>
-                {t('home.statusLabel', undefined, locale)}:{' '}
-                <strong className="text-slate-100">
-                  {probeResult.probe_info.was_live
+      {/* Probe error banner */}
+      {errorBannerModel && !isProbing && (
+        <Banner
+          tone={RETRYABLE_PROBE_CODES.has(probeError?.code ?? '') ? 'warning' : 'error'}
+          locale={locale}
+          error={errorBannerModel}
+          onOpenDiagnostics={() => onNavigate('diagnostics')}
+        />
+      )}
+
+      {/* Inline probe success result panel */}
+      {probeResult && !isProbing && (
+        <Panel data-testid="probe-result-card" padding="md">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+            <ProjectThumb
+              src={toLocalAssetUrl(workspaceRoot, probeResultThumbRel)}
+              durationSeconds={probeResult.probe_info.duration_seconds}
+              className="w-40 h-[90px]"
+              alt={probeResult.probe_info.title}
+            />
+            <div className="flex-1 min-w-0 space-y-2">
+              <div className="space-y-0.5">
+                <h2 className="text-[14px] leading-5 font-semibold text-kw-text truncate">
+                  {probeResult.probe_info.title}
+                </h2>
+                <p className="text-[12px] leading-4 text-kw-text-muted truncate">
+                  {probeResult.probe_info.channel}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Chip tone="neutral">
+                  {probeResult.probe_info.was_live ||
+                  probeResult.probe_info.live_status === 'was_live'
                     ? t('home.statusRecordedLive', undefined, locale)
                     : t('home.statusVod', undefined, locale)}
-                </strong>
-              </span>
-              {probeResult.suggested_start_seconds !== null && (
-                <span>
-                  {t(
-                    'home.suggestedStartLabel',
-                    { time: formatDurationHms(probeResult.suggested_start_seconds) },
-                    locale
+                </Chip>
+                <Chip tone={probeResult.probe_info.preview_mode === 'embed' ? 'accent' : 'warning'}>
+                  {probeResult.probe_info.preview_mode === 'embed'
+                    ? t('home.previewAvailable', undefined, locale)
+                    : t('home.previewTimecodeOnly', undefined, locale)}
+                </Chip>
+                {probeResult.suggested_start_seconds !== null &&
+                  probeResult.suggested_start_seconds > 0 && (
+                    <Chip tone="info" mono>
+                      {t(
+                        'home.suggestedStartLabel',
+                        { time: formatDurationHms(probeResult.suggested_start_seconds) },
+                        locale
+                      )}
+                    </Chip>
                   )}
-                </span>
-              )}
-              <span>
-                {t('home.videoIdLabel', undefined, locale)}:{' '}
-                <code className="text-cyan-300">{probeResult.probe_info.id}</code>
-              </span>
+              </div>
             </div>
-
-            <div className="flex items-center gap-3 pt-1">
-              <button
-                type="button"
-                disabled={!allReady}
+            <div className="shrink-0">
+              <Button
+                variant="primary"
+                size="32"
                 onClick={() => onOpenProject?.(probeResult.project)}
-                className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-medium px-4 py-2 rounded-lg transition"
               >
                 {t('home.nextButton', undefined, locale)}
-              </button>
+              </Button>
             </div>
           </div>
-        )}
-      </div>
+        </Panel>
+      )}
 
-      <div className="bg-slate-900/70 border border-slate-700/70 rounded-xl p-5 space-y-3">
-        <h3 className="text-sm font-semibold text-white">
-          {t('home.recentTitle', undefined, locale)}
-        </h3>
-        {recentProjects.length === 0 ? (
-          <p className="text-xs text-slate-400">{t('home.recentEmpty', undefined, locale)}</p>
-        ) : (
-          <ul className="divide-y divide-slate-800">
-            {recentProjects.map((proj) => {
-              const latestJob = jobs.find((j) => j.project_id === proj.id) ?? null;
-              const isInterrupted = latestJob?.status === 'interrupted';
-              const badgeKey = isInterrupted
-                ? 'homeStatus.interrupted'
-                : proj.status === 'edited'
-                  ? 'homeStatus.edited'
-                  : proj.status === 'downloaded'
-                    ? 'homeStatus.downloaded'
-                    : proj.status === 'ranged'
-                      ? 'homeStatus.ranged'
-                      : 'homeStatus.probed';
-              const badgeTone = isInterrupted
-                ? 'bg-amber-950/70 text-amber-300 border-amber-700'
-                : proj.status === 'downloaded' || proj.status === 'edited'
-                  ? 'bg-emerald-950/70 text-emerald-300 border-emerald-700'
-                  : proj.status === 'ranged'
-                    ? 'bg-indigo-950/70 text-indigo-300 border-indigo-700'
-                    : 'bg-slate-800 text-slate-300 border-slate-700';
-
-              return (
-                <li
-                  key={proj.id}
-                  data-testid={`recent-project-${proj.id}`}
-                  className="py-2.5 space-y-2"
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <button
-                      type="button"
-                      onClick={() => onOpenProject?.(proj)}
-                      className="min-w-0 flex-1 text-left space-y-0.5 hover:text-indigo-200 transition"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-sm font-medium text-slate-100 truncate">
-                          {proj.title}
-                        </span>
-                        <span
-                          data-testid={`project-status-badge-${proj.id}`}
-                          className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-medium border ${badgeTone}`}
-                        >
-                          {t(badgeKey, undefined, locale)}
-                        </span>
-                      </div>
-                      <div className="text-xs text-slate-400 flex flex-wrap gap-2">
-                        <span>{proj.channel}</span>
-                        <span>·</span>
-                        <span className="font-mono">
-                          {formatDurationHms(proj.duration_seconds)}
-                        </span>
-                        <span>·</span>
-                        <span>
-                          {proj.preview_mode === 'embed'
-                            ? t('home.previewAvailable', undefined, locale)
-                            : t('home.previewTimecodeOnly', undefined, locale)}
-                        </span>
-                      </div>
-                    </button>
-
-                    <div className="shrink-0 flex flex-wrap items-center gap-2">
-                      {isInterrupted && latestJob && (
-                        <button
-                          type="button"
-                          data-testid={`retry-interrupted-${proj.id}`}
-                          disabled={!allReady || retryingJobId === latestJob.id}
-                          onClick={() => void handleRetryInterruptedProject(proj, latestJob.id)}
-                          className="bg-amber-600 hover:bg-amber-500 text-slate-950 text-xs font-semibold px-2.5 py-1 rounded transition disabled:opacity-50"
-                        >
-                          {t('homeStatus.retryInterrupted', undefined, locale)}
-                        </button>
-                      )}
-
-                      {(proj.status === 'downloaded' || proj.status === 'edited') && (
-                        <button
-                          type="button"
-                          data-testid={`delete-download-data-${proj.id}`}
-                          disabled={deletingDownloadId === proj.id}
-                          onClick={() => setConfirmDeleteDownloadId(proj.id)}
-                          className="bg-slate-800 hover:bg-amber-900/60 border border-slate-700 hover:border-amber-700 text-slate-200 text-xs px-2.5 py-1 rounded transition disabled:opacity-50"
-                        >
-                          {t('homeStatus.deleteDownloaded', undefined, locale)}
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        disabled={deletingId === proj.id}
-                        onClick={() => void handleDeleteProject(proj.id)}
-                        className="bg-slate-800 hover:bg-rose-900/70 border border-slate-700 hover:border-rose-700 text-slate-200 text-xs px-2.5 py-1 rounded transition disabled:opacity-50"
-                      >
-                        {t('home.deleteProject', undefined, locale)}
-                      </button>
-                    </div>
-                  </div>
-
-                  {confirmDeleteDownloadId === proj.id && (
-                    <div
-                      data-testid={`delete-download-confirm-${proj.id}`}
-                      role="alertdialog"
-                      className="bg-amber-950/60 border border-amber-700/80 rounded-lg p-3 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2"
-                    >
-                      <span>{t('homeStatus.deleteDownloadedConfirm', undefined, locale)}</span>
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          disabled={deletingDownloadId === proj.id}
-                          onClick={() => void handleConfirmDeleteDownload(proj.id)}
-                          className="bg-amber-600 hover:bg-amber-500 text-slate-950 font-semibold px-3 py-1 rounded transition"
-                        >
-                          {t('homeStatus.deleteDownloadedConfirmAction', undefined, locale)}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={deletingDownloadId === proj.id}
-                          onClick={() => setConfirmDeleteDownloadId(null)}
-                          className="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 px-3 py-1 rounded transition"
-                        >
-                          {t('homeStatus.cancelAction', undefined, locale)}
-                        </button>
-                      </div>
-                    </div>
+      {/* Proyek terakhir section */}
+      <section className="space-y-3 pt-2">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-[13px] leading-5 font-medium text-kw-text-muted">
+            {t('home.recentTitle', undefined, locale)}
+          </h2>
+          {projects.length > 0 && (
+            <button
+              type="button"
+              data-testid="home-sort-toggle"
+              onClick={() => setSortMode((prev) => (prev === 'recent' ? 'name' : 'recent'))}
+              className="inline-flex items-center gap-1.5 text-[12px] leading-4 text-kw-text-muted hover:text-kw-text transition-colors duration-kw-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-accent rounded-kw-sm px-1.5 py-0.5"
+            >
+              <ArrowUpDown size={13} strokeWidth={1.5} aria-hidden="true" />
+              <span>
+                {t('home.sortLabel', undefined, locale)}{' '}
+                <strong className="font-medium text-kw-text">
+                  {t(
+                    sortMode === 'recent' ? 'home.sortRecent' : 'home.sortName',
+                    undefined,
+                    locale
                   )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
+                </strong>
+              </span>
+            </button>
+          )}
+        </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="bg-slate-900/70 border border-slate-700/70 rounded-xl p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs uppercase tracking-wide text-slate-400 font-semibold">
-              {t('nav.components', undefined, locale)}
-            </span>
-            <span
-              className={`px-2 py-0.5 rounded text-xs font-medium ${
-                allReady
-                  ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-800'
-                  : 'bg-amber-950/70 text-amber-300 border border-amber-800'
-              }`}
-            >
-              {allReady
-                ? t('components.statusInstalled', undefined, locale)
-                : t('components.statusMissing', undefined, locale)}
-            </span>
-          </div>
-          <p className="text-xs text-slate-300">
-            {allReady
-              ? t('home.componentsReady', undefined, locale)
-              : t('home.componentsMissing', undefined, locale)}
-          </p>
-          <button
-            type="button"
-            onClick={() => onNavigate('components')}
-            className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium px-3 py-2 rounded-lg transition"
+        {loadingProjects ? (
+          <Panel padding="none">
+            {[0, 1].map((idx) => (
+              <div
+                key={idx}
+                className="flex items-center gap-4 px-4 py-3 border-b border-kw-border-subtle last:border-b-0"
+              >
+                <Skeleton className="w-24 h-[54px] shrink-0" rounded="sm" />
+                <div className="flex-1 space-y-2">
+                  <Skeleton className="h-4 w-1/2" rounded="sm" />
+                  <Skeleton className="h-3 w-1/3" rounded="sm" />
+                </div>
+                <Skeleton className="h-7 w-16" rounded="sm" />
+              </div>
+            ))}
+          </Panel>
+        ) : projects.length === 0 ? (
+          <p
+            data-testid="home-recent-empty"
+            className="text-[13px] leading-5 text-kw-text-muted py-4"
           >
-            {t('home.goComponents', undefined, locale)}
-          </button>
-        </div>
+            {t('home.recentEmpty', undefined, locale)}
+          </p>
+        ) : (
+          <>
+            <div
+              role="listbox"
+              aria-label={t('home.recentTitle', undefined, locale)}
+              tabIndex={0}
+              onKeyDown={handleListKeyDown}
+              className="rounded-kw-lg bg-kw-surface border border-kw-border overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-accent"
+            >
+              {sortedVisible.map((item, idx) => {
+                const proj = item.project;
+                const activeJob = jobs.find(
+                  (j) =>
+                    j.project_id === proj.id && (j.status === 'running' || j.status === 'queued')
+                );
+                const interruptedJob = jobs.find(
+                  (j) => j.project_id === proj.id && j.status === 'interrupted'
+                );
+                const isReady = proj.status === 'downloaded' || proj.status === 'edited';
+                const isSelected = idx === selectedRowIdx;
 
-        <div className="bg-slate-900/70 border border-slate-700/70 rounded-xl p-4 space-y-3">
-          <div className="text-xs uppercase tracking-wide text-slate-400 font-semibold">
-            {t('settings.title', undefined, locale)}
-          </div>
-          <div className="text-xs text-slate-300 space-y-1">
-            <div>
-              {t('settings.speechTitle', undefined, locale)}:{' '}
-              <strong className="text-cyan-300">
-                {settings?.speech_state.active_model ?? 'base'}
-              </strong>
+                const statusChip = activeJob ? (
+                  <Chip tone="info" dot data-testid={`project-status-badge-${proj.id}`}>
+                    {t('home.statusDownloading', undefined, locale)}
+                  </Chip>
+                ) : interruptedJob ? (
+                  <Chip tone="warning" dot data-testid={`project-status-badge-${proj.id}`}>
+                    {t('home.statusInterrupted', undefined, locale)}
+                  </Chip>
+                ) : isReady ? (
+                  <Chip tone="accent" data-testid={`project-status-badge-${proj.id}`}>
+                    {t('home.statusReadyToEdit', undefined, locale)}
+                  </Chip>
+                ) : (
+                  <Chip tone="neutral" data-testid={`project-status-badge-${proj.id}`}>
+                    {t('home.statusPickRange', undefined, locale)}
+                  </Chip>
+                );
+
+                const hasRange =
+                  proj.range_start_ms !== null &&
+                  proj.range_end_ms !== null &&
+                  proj.range_end_ms > proj.range_start_ms;
+                const metaParts: string[] = [proj.channel];
+                if (hasRange) {
+                  metaParts.push(
+                    t(
+                      'home.rangeMeta',
+                      {
+                        start: formatDurationHms(Math.round((proj.range_start_ms ?? 0) / 1000)),
+                        end: formatDurationHms(Math.round((proj.range_end_ms ?? 0) / 1000)),
+                      },
+                      locale
+                    )
+                  );
+                } else if (proj.live_status === 'was_live') {
+                  metaParts.push(
+                    t(
+                      'home.liveMeta',
+                      { duration: formatDurationHms(proj.duration_seconds) },
+                      locale
+                    )
+                  );
+                } else if (proj.duration_seconds > 0) {
+                  metaParts.push(formatDurationHms(proj.duration_seconds));
+                }
+
+                const menuItems = [
+                  ...(isReady
+                    ? [
+                        {
+                          id: 'delete-download',
+                          label: t('home.menuDeleteDownload', undefined, locale),
+                          onSelect: () => setConfirmDeleteDownload(item),
+                        },
+                      ]
+                    : []),
+                  {
+                    id: 'delete-project',
+                    label: t('home.menuDeleteProject', undefined, locale),
+                    icon: <Trash2 size={14} strokeWidth={1.5} />,
+                    danger: true,
+                    onSelect: () => setConfirmDeleteProject(item),
+                  },
+                ];
+
+                return (
+                  <ListRow
+                    key={proj.id}
+                    data-testid={`recent-project-${proj.id}`}
+                    className={isSelected ? 'bg-kw-raised/70' : ''}
+                    thumbnailClassName="w-24 h-[54px]"
+                    thumbnail={
+                      <ProjectThumb
+                        src={toLocalAssetUrl(workspaceRoot, item.thumbnail_rel_path)}
+                        durationSeconds={proj.duration_seconds}
+                        className="w-24 h-[54px]"
+                        alt={proj.title}
+                      />
+                    }
+                    title={proj.title}
+                    meta={<span className="font-mono kw-tnum">{metaParts.join(' · ')}</span>}
+                    status={statusChip}
+                    onActivate={() => onOpenProject?.(proj)}
+                    actions={
+                      <div className="flex items-center gap-1.5">
+                        {interruptedJob ? (
+                          <Button
+                            size="28"
+                            variant="secondary"
+                            data-testid={`retry-interrupted-${proj.id}`}
+                            loading={retryingJobId === interruptedJob.id}
+                            onClick={() =>
+                              void handleRetryInterruptedProject(proj, interruptedJob.id)
+                            }
+                          >
+                            {t('home.actionRetry', undefined, locale)}
+                          </Button>
+                        ) : (
+                          <Button
+                            size="28"
+                            variant="secondary"
+                            onClick={() => onOpenProject?.(proj)}
+                          >
+                            {t(
+                              isReady ? 'home.actionOpen' : 'home.actionContinue',
+                              undefined,
+                              locale
+                            )}
+                          </Button>
+                        )}
+                        <Menu
+                          align="right"
+                          ariaLabel={t('home.rowMenuAria', { title: proj.title }, locale)}
+                          trigger={({ toggle, ...aria }) => (
+                            <IconButton
+                              size="28"
+                              variant="ghost"
+                              data-testid={`project-menu-btn-${proj.id}`}
+                              label={t('home.rowMenuAria', { title: proj.title }, locale)}
+                              icon={<MoreVertical size={15} strokeWidth={1.5} />}
+                              onClick={toggle}
+                              {...aria}
+                            />
+                          )}
+                          items={menuItems}
+                        />
+                      </div>
+                    }
+                  />
+                );
+              })}
             </div>
-            <div>
-              {t('settings.encoderTitle', undefined, locale)}:{' '}
-              <strong className="text-indigo-300">
-                {settings?.encoder_status.cached_encoder ?? 'lazy (auto)'}
-              </strong>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => onNavigate('settings')}
-              className="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs font-medium px-3 py-2 rounded-lg transition"
+            {remainingCount > 0 && (
+              <div className="flex justify-center pt-1">
+                <Button
+                  variant="secondary"
+                  size="32"
+                  data-testid="home-load-more-projects"
+                  onClick={() => setVisibleLimit((prev) => prev + LOAD_MORE_STEP)}
+                >
+                  {t('home.showMoreProjects', { count: remainingCount }, locale)}
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+
+      {/* Confirm delete download data dialog */}
+      <Dialog
+        open={Boolean(confirmDeleteDownload)}
+        onClose={() => setConfirmDeleteDownload(null)}
+        locale={locale}
+        data-testid="confirm-delete-download-dialog"
+        title={t('home.deleteDownloadTitle', undefined, locale)}
+        description={
+          confirmDeleteDownload
+            ? t(
+                'home.deleteDownloadBody',
+                {
+                  title: confirmDeleteDownload.project.title,
+                  size: formatBytesHuman(confirmDeleteDownload.download_bytes),
+                },
+                locale
+              )
+            : undefined
+        }
+        footer={
+          <>
+            <Button variant="secondary" size="32" onClick={() => setConfirmDeleteDownload(null)}>
+              {t('home.cancelAction', undefined, locale)}
+            </Button>
+            <Button
+              variant="danger"
+              size="32"
+              loading={deletingDownload}
+              data-testid="confirm-delete-download-btn"
+              onClick={() => void handleConfirmDeleteDownload()}
             >
-              {t('home.goSettings', undefined, locale)}
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('diagnostics')}
-              className="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs font-medium px-3 py-2 rounded-lg transition"
-            >
-              {t('home.goDiagnostics', undefined, locale)}
-            </button>
-          </div>
+              {t('home.deleteConfirm', undefined, locale)}
+            </Button>
+          </>
+        }
+      >
+        <div className="text-[12px] text-kw-text-muted font-mono kw-tnum">
+          {confirmDeleteDownload ? formatBytesHuman(confirmDeleteDownload.download_bytes) : ''}
         </div>
-      </div>
-    </section>
+      </Dialog>
+
+      {/* Confirm delete project dialog */}
+      <Dialog
+        open={Boolean(confirmDeleteProject)}
+        onClose={() => setConfirmDeleteProject(null)}
+        locale={locale}
+        data-testid="confirm-delete-project-dialog"
+        title={t('home.deleteProjectTitle', undefined, locale)}
+        description={
+          confirmDeleteProject
+            ? t(
+                'home.deleteProjectBody',
+                {
+                  title: confirmDeleteProject.project.title,
+                  size: formatBytesHuman(confirmDeleteProject.download_bytes),
+                },
+                locale
+              )
+            : undefined
+        }
+        footer={
+          <>
+            <Button variant="secondary" size="32" onClick={() => setConfirmDeleteProject(null)}>
+              {t('home.cancelAction', undefined, locale)}
+            </Button>
+            <Button
+              variant="danger"
+              size="32"
+              loading={deletingProject}
+              data-testid="confirm-delete-project-btn"
+              onClick={() => void handleConfirmDeleteProject()}
+            >
+              {t('home.deleteConfirm', undefined, locale)}
+            </Button>
+          </>
+        }
+      >
+        <div className="text-[12px] text-kw-text-muted font-mono kw-tnum">
+          {confirmDeleteProject ? formatBytesHuman(confirmDeleteProject.download_bytes) : ''}
+        </div>
+      </Dialog>
+    </div>
   );
 }
