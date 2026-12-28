@@ -8,7 +8,7 @@ Built for clippers who take part in clipping campaigns (Motionklip-style program
 
 ## Status
 
-**M2.0 Design System Implementation completed on branch `m2-0`** (stacked merge order into `main`: `m1.7` [`46805284592`] → `m1.6` [`46829733612`] → `m1.8` [`46862957733`] → `beta0` [`47082603501`] → `m1.9` [`47748321464`] → `rebrand` [`49457777034`] → `m2-0`): establishes `--kw-*` dark/reserved-light CSS tokens (`src/styles/tokens.css`), Tailwind 3.4 theme mapping with no-raw-hex enforcement, bundled OFL `Inter` + `JetBrains Mono` `.woff2` fonts (`SHA256SUMS.txt`, zero external network requests), exact-pinned `lucide-react@1.91.0`, full `apps/desktop/src/ui/` primitive library, collapsible `216px`/`56px` `Sidebar` + `AppShell`, central `CommandRegistry` with conflict detection & `Ctrl K` `CommandPalette` (with `EditorView` shortcuts migrated), DEV-only lazy `GalleryView`, WCAG contrast + Testing Library keyboard/focus tests, and Playwright screenshot baselines (`@playwright/test@1.66.0`). Builds on **M1.9 Bundled Self-Contained Installer (`0.1.0-beta.1`)** (`249.64 MiB` installer / `390.85 MiB` footprint without `ggml-base.bin`). **Next: M2.1 (Beranda & Pilih rentang screen redesign).** When code and docs disagree, fix one of them **in the same PR**.
+**M2.1 Beranda + Hasil klip + Thumbnails completed on branch `m2-1`** (built on `main` `0817cfc` after `m2-0` merged, `main` CI run `52238800919` green): adds silent component pre-warm (`prewarm.rs`, cold vs warm timings in `Diagnostik`), `60 s` cold-start capability allowance, split per-primitive Playwright gallery baselines, safe cached thumbnails (`cache/thumbs` & `cache/exports-thumbs` via narrowed `assetProtocol` scope; zero remote CSP image hosts), SQLite V8 `exports_library` with cursor pagination & Win32 `SHFileOperationW` Recycle Bin deletion, redesigned **Beranda** (`HomeView`), full **Hasil klip** library (`ClipsLibraryView`) with post-export Toast & unseen badge, and restyled **Pemberitahuan Awal** (`Dialog`). Builds on **M2.0 Design System** and **M1.9 Bundled Self-Contained Installer (`0.1.0-beta.1`)**. **Next: M2.2 (Pilih rentang + Progres unduhan).** When code and docs disagree, fix one of them **in the same PR**.
 
 ## Getting started (Windows 10/11 x64)
 
@@ -49,6 +49,9 @@ pnpm --filter @klypwise/desktop test:e2e
 - **M2.0 Dependency Additions:**
   - `lucide-react@1.91.0` (ISC license, exact-pinned dependency in `apps/desktop`): tree-shaken 1.5 px stroke icon set required by `docs/DESIGN.md §5`.
   - `@playwright/test@1.66.0` (Apache-2.0, exact-pinned `devDependency` in `apps/desktop`): Chromium screenshot & offline-request verification against the DEV component gallery (`docs/DESIGN.md §12`).
+- **M2.1 Dependency Additions:**
+  - `image = "=0.25.10"` (`default-features = false`, `features = ["jpeg", "webp"]`, MIT OR Apache-2.0, `apps/desktop/src-tauri`): decodes, bounds-checks (`4096 px` / `16 MP`), resizes (`320 px`), and re-encodes YouTube project thumbnails to JPEG to strip metadata before caching under `cache/thumbs/`.
+  - Recycle Bin deletion uses Win32 `SHFileOperationW` (`FOF_ALLOWUNDO`) via the already-pinned `windows-sys = "=0.59.0"` (`Win32_UI_Shell` feature) instead of `trash@5.4.2` (marked unmaintained).
 
 ### Debug Dev Panel (Development Only)
 When running in development mode (`pnpm tauri dev`), the app renders an internal collapsible debug panel showcasing:
