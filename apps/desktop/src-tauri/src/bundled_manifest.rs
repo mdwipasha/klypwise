@@ -104,25 +104,66 @@ pub fn register_process_resource_base_dir(dir: PathBuf) {
 /// Resolves the bundled resource root:
 /// 1) `KLYPWISE_BUNDLED_RESOURCES_DIR` env override (tests/smoke verification)
 /// 2) Registered Tauri resource base dir (`<install_dir>`)
+///    - In debug builds (`tauri dev`), `app.path().resource_dir()` points at `target/debug/`
+///      where Tauri does not copy `resources/`. When that dir lacks `resources/{components,models}`,
+///      fall back to `CARGO_MANIFEST_DIR` so local dev runs use the pinned seed tree directly.
 /// 3) Executable directory if `resources/components` or `resources/models` exists nearby.
 pub fn resolve_process_resource_base_dir() -> Option<PathBuf> {
-    if let Some(env_dir) = std::env::var_os("KLYPWISE_BUNDLED_RESOURCES_DIR") {
-        let p = PathBuf::from(env_dir);
+    let env_dir = std::env::var_os("KLYPWISE_BUNDLED_RESOURCES_DIR").map(PathBuf::from);
+    let reg = PROCESS_RESOURCE_BASE_DIR.get().cloned();
+    let exe_parent = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf));
+    #[cfg(debug_assertions)]
+    let dev_manifest_dir = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    #[cfg(not(debug_assertions))]
+    let dev_manifest_dir: Option<PathBuf> = None;
+
+    resolve_process_resource_base_dir_from(
+        env_dir.as_deref(),
+        reg.as_deref(),
+        exe_parent.as_deref(),
+        dev_manifest_dir.as_deref(),
+    )
+}
+
+fn has_bundled_seed_dirs(base: &Path) -> bool {
+    let res = base.join("resources");
+    res.join("components").is_dir() || res.join("models").is_dir()
+}
+
+fn resolve_process_resource_base_dir_from(
+    env_override: Option<&Path>,
+    registered_dir: Option<&Path>,
+    exe_parent: Option<&Path>,
+    dev_manifest_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(p) = env_override {
         if !p.as_os_str().is_empty() && p.is_dir() {
-            return Some(p);
+            return Some(p.to_path_buf());
         }
     }
-    if let Some(reg) = PROCESS_RESOURCE_BASE_DIR.get() {
+    if let Some(reg) = registered_dir {
         if reg.is_dir() {
-            return Some(reg.clone());
+            if has_bundled_seed_dirs(reg) || dev_manifest_dir.is_none() {
+                return Some(reg.to_path_buf());
+            }
+            if let Some(dev_dir) = dev_manifest_dir {
+                if has_bundled_seed_dirs(dev_dir) {
+                    return Some(dev_dir.to_path_buf());
+                }
+            }
+            return Some(reg.to_path_buf());
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            let res = parent.join("resources");
-            if res.join("components").is_dir() || res.join("models").is_dir() {
-                return Some(parent.to_path_buf());
-            }
+    if let Some(parent) = exe_parent {
+        if has_bundled_seed_dirs(parent) {
+            return Some(parent.to_path_buf());
+        }
+    }
+    if let Some(dev_dir) = dev_manifest_dir {
+        if has_bundled_seed_dirs(dev_dir) {
+            return Some(dev_dir.to_path_buf());
         }
     }
     None
@@ -592,5 +633,43 @@ mod tests {
         )
         .unwrap_err();
         assert!(err_sz.contains("size mismatch"));
+    }
+
+    #[test]
+    fn test_resolve_resource_base_dir_debug_fallback_vs_release_strict() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reg_empty = tmp.path().join("target_debug");
+        fs::create_dir_all(&reg_empty).unwrap();
+        let dev_manifest = tmp.path().join("src_tauri");
+        fs::create_dir_all(dev_manifest.join("resources/components")).unwrap();
+
+        // Debug mode falls back to CARGO_MANIFEST_DIR when registered dir has no seed tree
+        assert_eq!(
+            resolve_process_resource_base_dir_from(
+                None,
+                Some(&reg_empty),
+                None,
+                Some(&dev_manifest),
+            ),
+            Some(dev_manifest.clone())
+        );
+
+        // Release mode (dev_manifest_dir = None) stays strict on registered dir
+        assert_eq!(
+            resolve_process_resource_base_dir_from(None, Some(&reg_empty), None, None),
+            Some(reg_empty.clone())
+        );
+
+        // If registered dir itself has resources/, always prefer it
+        fs::create_dir_all(reg_empty.join("resources/models")).unwrap();
+        assert_eq!(
+            resolve_process_resource_base_dir_from(
+                None,
+                Some(&reg_empty),
+                None,
+                Some(&dev_manifest),
+            ),
+            Some(reg_empty.clone())
+        );
     }
 }
