@@ -142,6 +142,7 @@ export function GalleryView({ locale, onBackProjects }: GalleryViewProps) {
 
       {/* 1. Brand Logo & Tokens */}
       <Panel
+        data-testid="gallery-section-logo-tokens"
         padding="none"
         header={
           <SectionHeader
@@ -188,6 +189,7 @@ export function GalleryView({ locale, onBackProjects }: GalleryViewProps) {
 
       {/* 2. Buttons & IconButtons */}
       <Panel
+        data-testid="gallery-section-buttons"
         padding="none"
         header={
           <SectionHeader
@@ -253,6 +255,7 @@ export function GalleryView({ locale, onBackProjects }: GalleryViewProps) {
 
       {/* 3. Inputs, TimecodeInput, Select */}
       <Panel
+        data-testid="gallery-section-inputs"
         padding="none"
         header={
           <SectionHeader
@@ -302,6 +305,7 @@ export function GalleryView({ locale, onBackProjects }: GalleryViewProps) {
 
       {/* 4. Controls: Slider, Switch, Checkbox, Tabs, Segmented, Chip, Kbd */}
       <Panel
+        data-testid="gallery-section-controls"
         padding="none"
         header={
           <SectionHeader
@@ -401,6 +405,7 @@ export function GalleryView({ locale, onBackProjects }: GalleryViewProps) {
 
       {/* 5. ListRow, Banner, OperationPanel */}
       <Panel
+        data-testid="gallery-section-list-banner-ops"
         padding="none"
         header={
           <SectionHeader
@@ -488,6 +493,7 @@ export function GalleryView({ locale, onBackProjects }: GalleryViewProps) {
 
       {/* 6. Overlays (Dialog, Popover, Menu, Tooltip, Toast) & Empty / Skeleton */}
       <Panel
+        data-testid="gallery-section-overlays-empty"
         padding="none"
         header={
           <SectionHeader
