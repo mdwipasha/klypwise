@@ -2839,8 +2839,165 @@ pub fn retry_export_job(
     Ok(job)
 }
 
+fn canonicalize_allowed_export_dir(allowed: &Path) -> Result<PathBuf, AppCommandError> {
+    if !allowed.exists() {
+        let _ = std::fs::create_dir_all(allowed);
+    }
+    std::fs::canonicalize(allowed).map_err(|e| {
+        AppCommandError::simple(
+            "E_UNKNOWN",
+            "Folder output tidak dapat diakses.".to_string(),
+            security::redact_sensitive_text(&format!("canonicalize allowed dir failed: {}", e)),
+        )
+    })
+}
+
+fn validate_recorded_export_folder(
+    store: &LocalStore,
+    allowed: &Path,
+    folder_path: &str,
+) -> Result<PathBuf, AppCommandError> {
+    let repo = crate::store::ExportLibraryRepo::new(store);
+    let _ = repo.sync_missing_from_jobs();
+
+    let canonical_allowed = canonicalize_allowed_export_dir(allowed)?;
+    let requested = PathBuf::from(folder_path);
+    let canonical_requested = std::fs::canonicalize(&requested).map_err(|_| {
+        AppCommandError::simple(
+            "E_UNKNOWN",
+            "Folder tidak ditemukan atau tidak diizinkan.".to_string(),
+            "Requested export folder does not exist or cannot be canonicalized".to_string(),
+        )
+    })?;
+
+    if !canonical_requested.is_dir() || !canonical_requested.starts_with(&canonical_allowed) {
+        return Err(AppCommandError::simple(
+            "E_UNKNOWN",
+            "Folder tidak diizinkan.".to_string(),
+            format!(
+                "Requested folder not under allowed output dir: {}",
+                security::redact_sensitive_text(folder_path)
+            ),
+        ));
+    }
+
+    if canonical_requested == canonical_allowed {
+        return Ok(canonical_requested);
+    }
+
+    let recorded_paths = repo.list_output_paths().map_err(|e| {
+        let msg = security::redact_sensitive_text(&e.to_string());
+        AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+    })?;
+    let matches_recorded_parent = recorded_paths.iter().any(|p| {
+        std::fs::canonicalize(p)
+            .ok()
+            .and_then(|cp| cp.parent().map(Path::to_path_buf))
+            .is_some_and(|parent| parent == canonical_requested)
+    });
+
+    if !matches_recorded_parent {
+        return Err(AppCommandError::simple(
+            "E_UNKNOWN",
+            "Folder tidak tercatat dalam riwayat ekspor.".to_string(),
+            "Requested folder does not match any recorded export entry".to_string(),
+        ));
+    }
+
+    Ok(canonical_requested)
+}
+
+fn validate_recorded_export_file(
+    store: &LocalStore,
+    allowed: &Path,
+    file_path: &str,
+) -> Result<PathBuf, AppCommandError> {
+    let repo = crate::store::ExportLibraryRepo::new(store);
+    let _ = repo.sync_missing_from_jobs();
+
+    let canonical_allowed = canonicalize_allowed_export_dir(allowed)?;
+    let requested = PathBuf::from(file_path);
+    let canonical_requested = std::fs::canonicalize(&requested).map_err(|_| {
+        AppCommandError::simple(
+            "E_UNKNOWN",
+            "File ekspor tidak ditemukan.".to_string(),
+            "Exported file does not exist or cannot be canonicalized".to_string(),
+        )
+    })?;
+
+    if !canonical_requested.is_file() || !canonical_requested.starts_with(&canonical_allowed) {
+        return Err(AppCommandError::simple(
+            "E_UNKNOWN",
+            "File tidak diizinkan untuk dibuka.".to_string(),
+            format!(
+                "Requested file not under allowed output dir: {}",
+                security::redact_sensitive_text(file_path)
+            ),
+        ));
+    }
+
+    let recorded_paths = repo.list_output_paths().map_err(|e| {
+        let msg = security::redact_sensitive_text(&e.to_string());
+        AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+    })?;
+    let is_recorded = recorded_paths.iter().any(|p| {
+        std::fs::canonicalize(p)
+            .ok()
+            .is_some_and(|cp| cp == canonical_requested)
+    });
+    if !is_recorded {
+        return Err(AppCommandError::simple(
+            "E_UNKNOWN",
+            "File tidak tercatat dalam riwayat ekspor.".to_string(),
+            "Requested file is not recorded in exports_library".to_string(),
+        ));
+    }
+
+    Ok(canonical_requested)
+}
+
+fn validate_trash_export_target(
+    store: &LocalStore,
+    ws_root: &Path,
+    allowed: &Path,
+    export_id: &str,
+) -> Result<Option<PathBuf>, AppCommandError> {
+    let repo = crate::store::ExportLibraryRepo::new(store);
+    let Some(entry) = repo.get(export_id, ws_root).map_err(|e| {
+        let msg = security::redact_sensitive_text(&e.to_string());
+        AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+    })?
+    else {
+        return Ok(None);
+    };
+
+    let requested = PathBuf::from(&entry.output_path);
+    if !requested.exists() {
+        return Ok(Some(requested));
+    }
+
+    let canonical_allowed = canonicalize_allowed_export_dir(allowed)?;
+    let canonical_requested = std::fs::canonicalize(&requested).map_err(|_| {
+        AppCommandError::simple(
+            "E_UNKNOWN",
+            "File tidak diizinkan untuk dihapus.".to_string(),
+            "Recorded export path failed canonicalization".to_string(),
+        )
+    })?;
+
+    if !canonical_requested.is_file() || !canonical_requested.starts_with(&canonical_allowed) {
+        return Err(AppCommandError::simple(
+            "E_UNKNOWN",
+            "File berada di luar folder output yang diizinkan.".to_string(),
+            "Refused to trash file outside configured export directory".to_string(),
+        ));
+    }
+
+    Ok(Some(canonical_requested))
+}
+
 /// Opens the export output folder in Windows Explorer.
-/// Restricted to the configured output directory only (AGENTS.md §7: validated input).
+/// Restricted to the configured output directory and DB-recorded export folders (AGENTS.md §7).
 #[tauri::command]
 #[specta::specta]
 pub fn open_export_folder(
@@ -2849,29 +3006,12 @@ pub fn open_export_folder(
 ) -> Result<(), AppCommandError> {
     use tauri_plugin_opener::OpenerExt;
 
-    let requested = PathBuf::from(&folder_path);
+    let (_, store, _) = deps_from_app(&app)?;
     let allowed = default_export_output_dir()?;
-
-    // Validate: must be the configured output dir or a child of it
-    let canonical_requested = std::fs::canonicalize(&requested).unwrap_or(requested.clone());
-    let canonical_allowed = std::fs::canonicalize(&allowed).unwrap_or(allowed.clone());
-    if !canonical_requested.starts_with(&canonical_allowed) {
-        return Err(AppCommandError::simple(
-            "E_UNKNOWN",
-            "Folder tidak diizinkan.".to_string(),
-            format!(
-                "Requested folder not under allowed output dir: {}",
-                security::redact_sensitive_text(&folder_path)
-            ),
-        ));
-    }
-
-    if !requested.is_dir() {
-        let _ = std::fs::create_dir_all(&requested);
-    }
+    let target = validate_recorded_export_folder(&store, &allowed, &folder_path)?;
 
     app.opener()
-        .open_path(requested.to_string_lossy().to_string(), None::<&str>)
+        .open_path(target.to_string_lossy().to_string(), None::<&str>)
         .map_err(|e| {
             AppCommandError::simple(
                 "E_UNKNOWN",
@@ -2882,39 +3022,18 @@ pub fn open_export_folder(
 }
 
 /// Opens the exported file in the user's default video player.
-/// Restricted to files inside the configured export output directory (AGENTS.md §7).
+/// Restricted to DB-recorded files inside the configured export output directory (AGENTS.md §7).
 #[tauri::command]
 #[specta::specta]
 pub fn play_exported_file(app: tauri::AppHandle, file_path: String) -> Result<(), AppCommandError> {
     use tauri_plugin_opener::OpenerExt;
 
-    let requested = PathBuf::from(&file_path);
+    let (_, store, _) = deps_from_app(&app)?;
     let allowed = default_export_output_dir()?;
-
-    // Validate: must be inside the allowed output dir
-    let canonical_requested = std::fs::canonicalize(&requested).unwrap_or(requested.clone());
-    let canonical_allowed = std::fs::canonicalize(&allowed).unwrap_or(allowed.clone());
-    if !canonical_requested.starts_with(&canonical_allowed) {
-        return Err(AppCommandError::simple(
-            "E_UNKNOWN",
-            "File tidak diizinkan untuk dibuka.".to_string(),
-            format!(
-                "Requested file not under allowed output dir: {}",
-                security::redact_sensitive_text(&file_path)
-            ),
-        ));
-    }
-
-    if !requested.is_file() {
-        return Err(AppCommandError::simple(
-            "E_UNKNOWN",
-            "File ekspor tidak ditemukan.".to_string(),
-            "Exported file does not exist".to_string(),
-        ));
-    }
+    let target = validate_recorded_export_file(&store, &allowed, &file_path)?;
 
     app.opener()
-        .open_path(requested.to_string_lossy().to_string(), None::<&str>)
+        .open_path(target.to_string_lossy().to_string(), None::<&str>)
         .map_err(|e| {
             AppCommandError::simple(
                 "E_UNKNOWN",
@@ -3051,28 +3170,13 @@ pub fn trash_export_file(
     export_id: String,
 ) -> Result<bool, AppCommandError> {
     let (ws_root, store, _) = deps_from_app(&app)?;
-    let repo = crate::store::ExportLibraryRepo::new(&store);
-    let Some(entry) = repo.get(&export_id, &ws_root).map_err(|e| {
-        let msg = security::redact_sensitive_text(&e.to_string());
-        AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
-    })?
-    else {
+    let allowed = default_export_output_dir()?;
+    let Some(target) = validate_trash_export_target(&store, &ws_root, &allowed, &export_id)? else {
         return Ok(false);
     };
 
-    let requested = PathBuf::from(&entry.output_path);
-    if requested.is_file() {
-        let allowed = default_export_output_dir()?;
-        let canon_req = std::fs::canonicalize(&requested).unwrap_or(requested.clone());
-        let canon_allowed = std::fs::canonicalize(&allowed).unwrap_or(allowed);
-        if !canon_req.starts_with(&canon_allowed) {
-            return Err(AppCommandError::simple(
-                "E_UNKNOWN",
-                "File berada di luar folder output yang diizinkan.".to_string(),
-                "Refused to trash file outside configured export directory".to_string(),
-            ));
-        }
-        move_file_to_recycle_bin(&canon_req).map_err(|e| {
+    if target.is_file() {
+        move_file_to_recycle_bin(&target).map_err(|e| {
             let msg = security::redact_sensitive_text(&e);
             AppCommandError::simple(
                 "E_UNKNOWN",
@@ -3082,10 +3186,12 @@ pub fn trash_export_file(
         })?;
     }
 
-    repo.delete_entry(&ws_root, &export_id).map_err(|e| {
-        let msg = security::redact_sensitive_text(&e.to_string());
-        AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
-    })
+    crate::store::ExportLibraryRepo::new(&store)
+        .delete_entry(&ws_root, &export_id)
+        .map_err(|e| {
+            let msg = security::redact_sensitive_text(&e.to_string());
+            AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+        })
 }
 
 /// Marks the "Hasil klip" library as viewed now and clears the unseen badge count.
@@ -4514,5 +4620,142 @@ mod tests {
         assert!(about.ffmpeg_source_info.contains("LGPLv3"));
         assert!(about.beta_guide_url.contains("BETA_GUIDE_ID.md"));
         assert!(!about.components.is_empty());
+    }
+
+    #[test]
+    fn test_export_open_play_trash_require_db_recorded_output_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        let output_dir = tmp.path().join("videos").join("Klypwise");
+        let sub_dir = output_dir.join("campaign-a");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let recorded_file = output_dir.join("clip_ok.mp4");
+        let recorded_nested = sub_dir.join("clip_nested.mp4");
+        let unrecorded_inside = output_dir.join("evil_unrecorded.mp4");
+        let unrecorded_sub = output_dir.join("unrecorded_sub");
+        let outside_file = outside_dir.join("secret.mp4");
+        std::fs::create_dir_all(&unrecorded_sub).unwrap();
+        std::fs::write(&recorded_file, b"ok").unwrap();
+        std::fs::write(&recorded_nested, b"ok").unwrap();
+        std::fs::write(&unrecorded_inside, b"nope").unwrap();
+        std::fs::write(&outside_file, b"secret").unwrap();
+
+        let store = LocalStore::open(&ws.join("klypwise.db")).unwrap();
+        let repo = crate::store::ExportLibraryRepo::new(&store);
+        repo.upsert(
+            "exp-ok",
+            "proj-1",
+            "Clip OK",
+            1,
+            &recorded_file.to_string_lossy(),
+            10_000,
+            2,
+            1080,
+            1920,
+            30,
+            "h264_mf",
+            1_700_000_000,
+        )
+        .unwrap();
+        repo.upsert(
+            "exp-nested",
+            "proj-1",
+            "Clip Nested",
+            2,
+            &recorded_nested.to_string_lossy(),
+            10_000,
+            2,
+            1080,
+            1920,
+            30,
+            "h264_mf",
+            1_700_000_001,
+        )
+        .unwrap();
+        repo.upsert(
+            "exp-outside-tampered",
+            "proj-1",
+            "Tampered",
+            3,
+            &outside_file.to_string_lossy(),
+            10_000,
+            6,
+            1080,
+            1920,
+            30,
+            "h264_mf",
+            1_700_000_002,
+        )
+        .unwrap();
+
+        // play_exported_file: accepts recorded file inside output_dir
+        assert!(validate_recorded_export_file(
+            &store,
+            &output_dir,
+            &recorded_file.to_string_lossy()
+        )
+        .is_ok());
+        // Rejects unrecorded file inside output_dir, outside file, and traversal
+        assert!(validate_recorded_export_file(
+            &store,
+            &output_dir,
+            &unrecorded_inside.to_string_lossy()
+        )
+        .is_err());
+        assert!(validate_recorded_export_file(
+            &store,
+            &output_dir,
+            &outside_file.to_string_lossy()
+        )
+        .is_err());
+        let traversal = format!(
+            "{}\\..\\..\\outside\\secret.mp4",
+            output_dir.to_string_lossy()
+        );
+        assert!(validate_recorded_export_file(&store, &output_dir, &traversal).is_err());
+
+        // open_export_folder: accepts root output_dir and recorded subfolder
+        assert!(validate_recorded_export_folder(
+            &store,
+            &output_dir,
+            &output_dir.to_string_lossy()
+        )
+        .is_ok());
+        assert!(
+            validate_recorded_export_folder(&store, &output_dir, &sub_dir.to_string_lossy())
+                .is_ok()
+        );
+        // Rejects unrecorded subfolder and outside dir
+        assert!(validate_recorded_export_folder(
+            &store,
+            &output_dir,
+            &unrecorded_sub.to_string_lossy()
+        )
+        .is_err());
+        assert!(validate_recorded_export_folder(
+            &store,
+            &output_dir,
+            &outside_dir.to_string_lossy()
+        )
+        .is_err());
+
+        // trash_export_file: accepts recorded in-bounds ID, ignores unknown ID, rejects outside path even if in DB
+        assert!(
+            validate_trash_export_target(&store, &ws, &output_dir, "exp-ok")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            validate_trash_export_target(&store, &ws, &output_dir, "exp-nonexistent")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            validate_trash_export_target(&store, &ws, &output_dir, "exp-outside-tampered").is_err()
+        );
     }
 }
