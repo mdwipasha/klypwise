@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Current schema version. Bump this when adding new migrations.
-pub const CURRENT_SCHEMA_VERSION: u32 = 7;
+pub const CURRENT_SCHEMA_VERSION: u32 = 8;
 
 pub const ERROR_EVENT_RETENTION_DAYS: u64 = 30;
 pub const ERROR_EVENT_MAX_ROWS: usize = 500;
@@ -462,6 +462,16 @@ impl LocalStore {
                 })?;
             conn.pragma_update(None, "user_version", 7)?;
             tracing::info!("Database migrated to schema version 7");
+        }
+
+        if version < 8 {
+            conn.execute_batch(MIGRATION_V8)
+                .map_err(|e| StoreError::MigrationFailed {
+                    version: 8,
+                    detail: e.to_string(),
+                })?;
+            conn.pragma_update(None, "user_version", 8)?;
+            tracing::info!("Database migrated to schema version 8");
         }
 
         let final_version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -1563,9 +1573,9 @@ impl<'a> ProjectRepo<'a> {
         }
     }
 
-    /// Lists up to `limit` most recently updated projects.
+    /// Lists up to `limit` most recently updated projects (up to 500 for virtualized Beranda).
     pub fn list_recent(&self, limit: usize) -> Result<Vec<ProjectRecord>, StoreError> {
-        let clamped_limit = limit.clamp(1, 50) as i64;
+        let clamped_limit = limit.clamp(1, 500) as i64;
         let conn = self.store.lock_conn()?;
         let sql = format!(
             "SELECT {} FROM projects ORDER BY updated_at DESC, created_at DESC, rowid DESC LIMIT ?1",
@@ -2160,6 +2170,15 @@ impl<'a> ArtifactRepo<'a> {
 
     /// Removes artifact rows for `project_id` and returns relative file paths that are safe
     /// to delete from disk (i.e. not still referenced by any other project's composition).
+    /// Lists relative workspace paths of all artifacts belonging to a project.
+    pub fn list_paths_for_project(&self, project_id: &str) -> Result<Vec<String>, StoreError> {
+        let conn = self.store.lock_conn()?;
+        let mut stmt = conn.prepare("SELECT path FROM artifacts WHERE project_id = ?1")?;
+        let rows = stmt.query_map(params![project_id], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::from)
+    }
+
     pub fn delete_for_project_and_collect_unreferenced_paths(
         &self,
         project_id: &str,
@@ -2671,6 +2690,386 @@ ALTER TABLE components
     ADD COLUMN source TEXT NOT NULL DEFAULT 'downloaded'
     CHECK (source IN ('bundled', 'downloaded', 'custom'));
 ";
+
+/// V8: Global "Hasil klip" exports library table for fast filtered/searchable cursor pagination.
+const MIGRATION_V8: &str = "
+CREATE TABLE IF NOT EXISTS exports_library (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    project_title TEXT NOT NULL,
+    clip_index INTEGER NOT NULL DEFAULT 1,
+    output_path TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    file_size_bytes INTEGER NOT NULL DEFAULT 0,
+    width INTEGER NOT NULL DEFAULT 1080,
+    height INTEGER NOT NULL DEFAULT 1920,
+    fps INTEGER NOT NULL DEFAULT 30,
+    encoder TEXT NOT NULL DEFAULT 'unknown',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_exports_library_created ON exports_library(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_exports_library_project ON exports_library(project_id);
+";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, specta::Type)]
+pub struct ExportLibraryRecord {
+    pub id: String,
+    pub project_id: String,
+    pub project_title: String,
+    pub clip_index: u32,
+    pub output_path: String,
+    pub duration_ms: u32,
+    pub file_size_bytes: f64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub encoder: String,
+    pub created_at: f64,
+    pub file_exists: bool,
+    pub thumbnail_rel_path: Option<String>,
+}
+
+/// Query parameters for paginated `ExportLibraryRepo::list`.
+pub struct ExportListQuery<'a> {
+    pub ws_root: &'a Path,
+    pub filter: &'a str,
+    pub query: &'a str,
+    pub cursor: Option<&'a str>,
+    pub limit: usize,
+    pub now_secs: u64,
+    pub last_seen_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, specta::Type)]
+pub struct ExportListPage {
+    pub items: Vec<ExportLibraryRecord>,
+    pub next_cursor: Option<String>,
+    pub total_count: u32,
+    pub unseen_count: u32,
+}
+
+/// Repository for the global "Hasil klip" library (`exports_library`).
+pub struct ExportLibraryRepo<'a> {
+    store: &'a LocalStore,
+}
+
+impl<'a> ExportLibraryRepo<'a> {
+    pub fn new(store: &'a LocalStore) -> Self {
+        Self { store }
+    }
+
+    pub fn next_clip_index_for_project(&self, project_id: &str) -> Result<u32, StoreError> {
+        let conn = self.store.lock_conn()?;
+        let max_idx: Option<i64> = conn.query_row(
+            "SELECT MAX(clip_index) FROM exports_library WHERE project_id = ?1",
+            params![project_id],
+            |r| r.get(0),
+        )?;
+        Ok((max_idx.unwrap_or(0).max(0) as u32).saturating_add(1))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert(
+        &self,
+        id: &str,
+        project_id: &str,
+        project_title: &str,
+        clip_index: u32,
+        output_path: &str,
+        duration_ms: u32,
+        file_size_bytes: u64,
+        width: u32,
+        height: u32,
+        fps: u32,
+        encoder: &str,
+        created_at: u64,
+    ) -> Result<(), StoreError> {
+        let conn = self.store.lock_conn()?;
+        conn.execute(
+            "INSERT OR REPLACE INTO exports_library (
+                id, project_id, project_title, clip_index, output_path,
+                duration_ms, file_size_bytes, width, height, fps, encoder, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                id,
+                project_id,
+                project_title,
+                clip_index as i64,
+                output_path,
+                duration_ms as i64,
+                file_size_bytes as i64,
+                width as i64,
+                height as i64,
+                fps as i64,
+                encoder,
+                created_at as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get(&self, id: &str, ws_root: &Path) -> Result<Option<ExportLibraryRecord>, StoreError> {
+        let conn = self.store.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, project_id, project_title, clip_index, output_path,
+                    duration_ms, file_size_bytes, width, height, fps, encoder, created_at
+             FROM exports_library WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![id], |r| {
+            let output_path: String = r.get(4)?;
+            let exp_id: String = r.get(0)?;
+            Ok(ExportLibraryRecord {
+                id: exp_id.clone(),
+                project_id: r.get(1)?,
+                project_title: r.get(2)?,
+                clip_index: r.get::<_, i64>(3)?.max(1) as u32,
+                file_exists: Path::new(&output_path).is_file(),
+                output_path,
+                duration_ms: r.get::<_, i64>(5)?.max(0) as u32,
+                file_size_bytes: r.get::<_, i64>(6)?.max(0) as f64,
+                width: r.get::<_, i64>(7)?.max(0) as u32,
+                height: r.get::<_, i64>(8)?.max(0) as u32,
+                fps: r.get::<_, i64>(9)?.max(0) as u32,
+                encoder: r.get(10)?,
+                created_at: r.get::<_, i64>(11)?.max(0) as f64,
+                thumbnail_rel_path: crate::thumbnails::resolve_export_thumbnail_if_exists(
+                    ws_root, &exp_id,
+                ),
+            })
+        })?;
+        match rows.next() {
+            Some(Ok(rec)) => Ok(Some(rec)),
+            Some(Err(e)) => Err(StoreError::from(e)),
+            None => Ok(None),
+        }
+    }
+
+    /// Backfills any historical succeeded export jobs not yet recorded in `exports_library`.
+    pub fn sync_missing_from_jobs(&self) -> Result<usize, StoreError> {
+        let missing: Vec<(String, String, String, Option<String>, i64)> = {
+            let conn = self.store.lock_conn()?;
+            let mut stmt = conn.prepare(
+                "SELECT j.id, j.project_id, COALESCE(p.title, 'Klip'), j.progress_json, COALESCE(j.finished_at, j.created_at)
+                 FROM jobs j
+                 LEFT JOIN projects p ON p.id = j.project_id
+                 LEFT JOIN exports_library e ON e.id = j.id
+                 WHERE j.kind = 'export' AND j.status = 'succeeded' AND e.id IS NULL
+                 ORDER BY COALESCE(j.finished_at, j.created_at) ASC, j.id ASC",
+            )?;
+            let mapped = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+
+        let mut inserted = 0usize;
+        for (job_id, project_id, title, progress_json, ts) in missing {
+            let Some(raw) = progress_json else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            let detail = &val["detail"];
+            let Some(out_path) = detail
+                .get("outputPath")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let parse_u64 = |k: &str, def: u64| -> u64 {
+                detail
+                    .get(k)
+                    .and_then(|v| {
+                        v.as_u64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                    })
+                    .unwrap_or(def)
+            };
+            let file_size = parse_u64("fileSizeBytes", 0);
+            let duration_ms = parse_u64("durationMs", 0).min(u32::MAX as u64) as u32;
+            let width = parse_u64("outputWidth", 1080).min(u32::MAX as u64) as u32;
+            let height = parse_u64("outputHeight", 1920).min(u32::MAX as u64) as u32;
+            let fps = parse_u64("outputFps", 30).min(u32::MAX as u64) as u32;
+            let encoder = detail
+                .get("encoder")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            let clip_idx = self.next_clip_index_for_project(&project_id)?;
+            self.upsert(
+                &job_id,
+                &project_id,
+                &title,
+                clip_idx,
+                out_path,
+                duration_ms,
+                file_size,
+                width,
+                height,
+                fps,
+                encoder,
+                ts.max(0) as u64,
+            )?;
+            inserted += 1;
+        }
+        Ok(inserted)
+    }
+
+    pub fn list(&self, params: ExportListQuery<'_>) -> Result<ExportListPage, StoreError> {
+        let clamped_limit = params.limit.clamp(1, 200);
+        let q = params.query.trim().to_ascii_lowercase();
+        let like_pattern = format!("%{}%", q);
+        let week_cutoff = params.now_secs.saturating_sub(7 * 86_400) as i64;
+        let ws_root = params.ws_root;
+        let filter = params.filter;
+        let last_seen_at = params.last_seen_at;
+
+        let parsed_cursor: Option<(i64, String)> = params.cursor.and_then(|c| {
+            let (ts_s, id_s) = c.split_once(':')?;
+            let ts = ts_s.parse::<i64>().ok()?;
+            if id_s.is_empty() {
+                None
+            } else {
+                Some((ts, id_s.to_string()))
+            }
+        });
+
+        let mut where_parts: Vec<&'static str> = Vec::new();
+        let mut params_vec: Vec<rusqlite::types::Value> = Vec::new();
+
+        match filter {
+            "this_week" => {
+                where_parts.push("created_at >= ?");
+                params_vec.push(rusqlite::types::Value::Integer(week_cutoff));
+            }
+            "portrait" => {
+                where_parts.push("width = 1080 AND height = 1920");
+            }
+            _ => {}
+        }
+
+        if !q.is_empty() {
+            where_parts.push("LOWER(project_title || ' klip ' || clip_index) LIKE ?");
+            params_vec.push(rusqlite::types::Value::Text(like_pattern.clone()));
+        }
+
+        let base_where = if where_parts.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", where_parts.join(" AND "))
+        };
+
+        let conn = self.store.lock_conn()?;
+        let total_sql = format!("SELECT COUNT(*) FROM exports_library {}", base_where);
+        let total_count: i64 = conn.query_row(
+            &total_sql,
+            rusqlite::params_from_iter(params_vec.iter().cloned()),
+            |r| r.get(0),
+        )?;
+
+        let unseen_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM exports_library WHERE created_at > ?1",
+            params![last_seen_at as i64],
+            |r| r.get(0),
+        )?;
+
+        let mut page_where_parts = where_parts;
+        let mut page_params = params_vec;
+        if let Some((cur_ts, cur_id)) = parsed_cursor {
+            page_where_parts.push("(created_at < ? OR (created_at = ? AND id < ?))");
+            page_params.push(rusqlite::types::Value::Integer(cur_ts));
+            page_params.push(rusqlite::types::Value::Integer(cur_ts));
+            page_params.push(rusqlite::types::Value::Text(cur_id));
+        }
+        let page_where = if page_where_parts.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", page_where_parts.join(" AND "))
+        };
+
+        let sql = format!(
+            "SELECT id, project_id, project_title, clip_index, output_path,
+                    duration_ms, file_size_bytes, width, height, fps, encoder, created_at
+             FROM exports_library {}
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?",
+            page_where
+        );
+        page_params.push(rusqlite::types::Value::Integer((clamped_limit + 1) as i64));
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(page_params), |r| {
+            let exp_id: String = r.get(0)?;
+            let output_path: String = r.get(4)?;
+            let file_exists = Path::new(&output_path).is_file();
+            Ok(ExportLibraryRecord {
+                id: exp_id.clone(),
+                project_id: r.get(1)?,
+                project_title: r.get(2)?,
+                clip_index: r.get::<_, i64>(3)?.max(1) as u32,
+                output_path,
+                duration_ms: r.get::<_, i64>(5)?.max(0) as u32,
+                file_size_bytes: r.get::<_, i64>(6)?.max(0) as f64,
+                width: r.get::<_, i64>(7)?.max(0) as u32,
+                height: r.get::<_, i64>(8)?.max(0) as u32,
+                fps: r.get::<_, i64>(9)?.max(0) as u32,
+                encoder: r.get(10)?,
+                created_at: r.get::<_, i64>(11)?.max(0) as f64,
+                file_exists,
+                thumbnail_rel_path: crate::thumbnails::resolve_export_thumbnail_if_exists(
+                    ws_root, &exp_id,
+                ),
+            })
+        })?;
+
+        let mut collected: Vec<ExportLibraryRecord> = rows.collect::<Result<Vec<_>, _>>()?;
+        let has_more = collected.len() > clamped_limit;
+        if has_more {
+            collected.truncate(clamped_limit);
+        }
+        let next_cursor = if has_more {
+            collected
+                .last()
+                .map(|last| format!("{}:{}", last.created_at as i64, last.id))
+        } else {
+            None
+        };
+
+        Ok(ExportListPage {
+            items: collected,
+            next_cursor,
+            total_count: total_count.max(0) as u32,
+            unseen_count: unseen_count.max(0) as u32,
+        })
+    }
+
+    pub fn delete_entry(&self, ws_root: &Path, export_id: &str) -> Result<bool, StoreError> {
+        let _ = crate::thumbnails::remove_export_thumbnail(ws_root, export_id);
+        let conn = self.store.lock_conn()?;
+        let changed = conn.execute(
+            "DELETE FROM exports_library WHERE id = ?1",
+            params![export_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn count_unseen(&self, last_seen_at: u64) -> Result<u32, StoreError> {
+        let conn = self.store.lock_conn()?;
+        let c: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM exports_library WHERE created_at > ?1",
+            params![last_seen_at as i64],
+            |r| r.get(0),
+        )?;
+        Ok(c.max(0) as u32)
+    }
+}
 
 fn parse_job_output_dimensions(progress_json: Option<&str>) -> (Option<u32>, Option<u32>) {
     let Some(raw) = progress_json else {
@@ -3757,5 +4156,150 @@ mod tests {
             .unwrap()
             .expect("yt-dlp row");
         assert_eq!(bundled_row.source, "bundled");
+    }
+
+    #[test]
+    fn test_exports_library_pagination_filters_search_missing_and_cleanup() {
+        let (_dir, path) = temp_db();
+        let ws = _dir.path().to_path_buf();
+        let store = LocalStore::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+
+        let repo = ExportLibraryRepo::new(&store);
+        let real_mp4 = ws.join("real_clip.mp4");
+        std::fs::write(&real_mp4, b"video").unwrap();
+        let real_thumb = ws.join("cache").join("exports-thumbs").join("exp-1050.jpg");
+        std::fs::create_dir_all(real_thumb.parent().unwrap()).unwrap();
+        std::fs::write(&real_thumb, b"jpg").unwrap();
+
+        let now: u64 = 1_760_000_000;
+        // Generate 1,050 rows to verify keyset pagination & performance cleanly.
+        for i in 1..=1050u32 {
+            let is_recent = i > 1000;
+            let ts = if is_recent {
+                now - (1050 - i) as u64 * 60
+            } else {
+                now - 30 * 86_400 - (1050 - i) as u64
+            };
+            let (w, h) = if i % 2 == 0 {
+                (1080, 1920)
+            } else {
+                (720, 1280)
+            };
+            let out_path = if i == 1050 {
+                real_mp4.to_string_lossy().to_string()
+            } else {
+                ws.join(format!("missing_{}.mp4", i))
+                    .to_string_lossy()
+                    .to_string()
+            };
+            let title = if i == 1049 {
+                "Podcast Spesial Alpha"
+            } else {
+                "Stream Harian"
+            };
+            repo.upsert(
+                &format!("exp-{:04}", i),
+                "proj-1",
+                title,
+                i,
+                &out_path,
+                30_000,
+                10_000_000,
+                w,
+                h,
+                30,
+                "h264_mf",
+                ts,
+            )
+            .unwrap();
+        }
+
+        // First page of 40 newest
+        let p1 = repo
+            .list(ExportListQuery {
+                ws_root: &ws,
+                filter: "all",
+                query: "",
+                cursor: None,
+                limit: 40,
+                now_secs: now,
+                last_seen_at: now - 3600,
+            })
+            .unwrap();
+        assert_eq!(p1.total_count, 1050);
+        assert_eq!(p1.items.len(), 40);
+        assert!(p1.next_cursor.is_some());
+        assert_eq!(p1.items[0].id, "exp-1050");
+        assert!(p1.items[0].file_exists);
+        assert_eq!(
+            p1.items[0].thumbnail_rel_path.as_deref(),
+            Some("cache/exports-thumbs/exp-1050.jpg")
+        );
+        assert!(!p1.items[1].file_exists);
+        assert!(p1.unseen_count >= 50);
+
+        // Second page continues strictly without overlap
+        let p2 = repo
+            .list(ExportListQuery {
+                ws_root: &ws,
+                filter: "all",
+                query: "",
+                cursor: p1.next_cursor.as_deref(),
+                limit: 40,
+                now_secs: now,
+                last_seen_at: 0,
+            })
+            .unwrap();
+        assert_eq!(p2.items.len(), 40);
+        assert_ne!(p2.items[0].id, p1.items[39].id);
+
+        // Filter: this_week (last 7 days -> 50 items)
+        let week = repo
+            .list(ExportListQuery {
+                ws_root: &ws,
+                filter: "this_week",
+                query: "",
+                cursor: None,
+                limit: 100,
+                now_secs: now,
+                last_seen_at: 0,
+            })
+            .unwrap();
+        assert_eq!(week.total_count, 50);
+
+        // Filter: portrait (1080x1920 -> 525 items)
+        let portrait = repo
+            .list(ExportListQuery {
+                ws_root: &ws,
+                filter: "portrait",
+                query: "",
+                cursor: None,
+                limit: 100,
+                now_secs: now,
+                last_seen_at: 0,
+            })
+            .unwrap();
+        assert_eq!(portrait.total_count, 525);
+
+        // Search by title
+        let searched = repo
+            .list(ExportListQuery {
+                ws_root: &ws,
+                filter: "all",
+                query: "spesial",
+                cursor: None,
+                limit: 20,
+                now_secs: now,
+                last_seen_at: 0,
+            })
+            .unwrap();
+        assert_eq!(searched.total_count, 1);
+        assert_eq!(searched.items[0].id, "exp-1049");
+
+        // Deleting entry removes cached thumbnail too
+        assert!(repo.delete_entry(&ws, "exp-1050").unwrap());
+        assert!(!real_thumb.exists());
+        assert!(repo.get("exp-1050", &ws).unwrap().is_none());
     }
 }

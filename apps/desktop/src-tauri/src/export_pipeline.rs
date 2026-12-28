@@ -1643,6 +1643,36 @@ pub async fn execute_export_job(
         fallback_messages: fallback_messages.clone(),
     };
 
+    // Persist clip entry in the global "Hasil klip" library table.
+    let exp_repo = crate::store::ExportLibraryRepo::new(&store);
+    let clip_idx = exp_repo
+        .next_clip_index_for_project(&project_id)
+        .unwrap_or(1);
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    if let Err(e) = exp_repo.upsert(
+        &job_id,
+        &project_id,
+        &project.title,
+        clip_idx,
+        &outcome.output_path,
+        outcome.duration_ms.min(u32::MAX as u64) as u32,
+        outcome.file_size_bytes,
+        outcome.width,
+        outcome.height,
+        outcome.fps,
+        &outcome.encoder_used,
+        now_secs,
+    ) {
+        tracing::warn!(
+            "Failed to record export {} in exports_library: {}",
+            job_id,
+            e
+        );
+    }
+
     let mut detail = HashMap::new();
     detail.insert("outputPath".to_string(), outcome.output_path.clone());
     detail.insert("fileSizeBytes".to_string(), file_size.to_string());

@@ -632,6 +632,123 @@ export const commands = {
     }
   },
   /**
+   * Lists up to 500 projects with local thumbnail paths and cached download byte estimates.
+   */
+  async listProjectsLibrary(
+    sort: string | null
+  ): Promise<Result<ProjectLibraryItem[], AppCommandError>> {
+    try {
+      return { status: 'ok', data: await TAURI_INVOKE('list_projects_library', { sort }) };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Deletes a project and returns exact bytes freed (project folder + unreferenced artifacts + thumbnail).
+   */
+  async deleteProjectWithStats(
+    projectId: string
+  ): Promise<Result<DeleteFreedOutcome, AppCommandError>> {
+    try {
+      return { status: 'ok', data: await TAURI_INVOKE('delete_project_with_stats', { projectId }) };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Deletes cached download data for a project while preserving the project record, returning bytes freed.
+   */
+  async deleteProjectDownloadDataWithStats(
+    projectId: string
+  ): Promise<Result<DeleteDownloadOutcome, AppCommandError>> {
+    try {
+      return {
+        status: 'ok',
+        data: await TAURI_INVOKE('delete_project_download_data_with_stats', { projectId }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Lists global finalized exports for the "Hasil klip" library with filtering, search & cursor pagination.
+   */
+  async listExports(
+    filter: string | null,
+    query: string | null,
+    cursor: string | null,
+    limit: number | null
+  ): Promise<Result<ExportListPage, AppCommandError>> {
+    try {
+      return {
+        status: 'ok',
+        data: await TAURI_INVOKE('list_exports', { filter, query, cursor, limit }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Removes an entry from the "Hasil klip" list and deletes its cached thumbnail (keeps the output file).
+   */
+  async deleteExportEntry(exportId: string): Promise<Result<boolean, AppCommandError>> {
+    try {
+      return { status: 'ok', data: await TAURI_INVOKE('delete_export_entry', { exportId }) };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Moves the exported video file (strictly confined to the output directory) to the Windows
+   * Recycle Bin, then deletes the library row and cached thumbnail.
+   */
+  async trashExportFile(exportId: string): Promise<Result<boolean, AppCommandError>> {
+    try {
+      return { status: 'ok', data: await TAURI_INVOKE('trash_export_file', { exportId }) };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Marks the "Hasil klip" library as viewed now and clears the unseen badge count.
+   */
+  async markExportsSeen(): Promise<Result<number, AppCommandError>> {
+    try {
+      return { status: 'ok', data: await TAURI_INVOKE('mark_exports_seen') };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Returns the number of succeeded exports created since the user last visited "Hasil klip".
+   */
+  async getExportsUnseenCount(): Promise<Result<number, AppCommandError>> {
+    try {
+      return { status: 'ok', data: await TAURI_INVOKE('get_exports_unseen_count') };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
+   * Lazily backfills missing thumbnails for existing finalized exports via `SidecarSupervisor`.
+   */
+  async backfillExportThumbnails(limit: number | null): Promise<Result<number, AppCommandError>> {
+    try {
+      return { status: 'ok', data: await TAURI_INVOKE('backfill_export_thumbnails', { limit }) };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
+  /**
    * Estimates pre-start caption transcription ETA range for the saved composition's timeline.
    */
   async estimateCaptionsEta(
@@ -890,6 +1007,8 @@ export type DataRootChangeOutcome = {
   is_onedrive: boolean;
   requires_restart: boolean;
 };
+export type DeleteDownloadOutcome = { project: ProjectRecord; freed_bytes: number };
+export type DeleteFreedOutcome = { deleted: boolean; freed_bytes: number };
 export type DiagnosticsReportBundle = {
   report_id: string;
   ringkasan_bytes: number;
@@ -951,6 +1070,28 @@ export type ErrorEventRow = {
 };
 export type EtaConfidence = 'low' | 'medium' | 'high';
 export type EtaSource = 'prior_range' | 'calibrated_stats';
+export type ExportLibraryRecord = {
+  id: string;
+  project_id: string;
+  project_title: string;
+  clip_index: number;
+  output_path: string;
+  duration_ms: number;
+  file_size_bytes: number;
+  width: number;
+  height: number;
+  fps: number;
+  encoder: string;
+  created_at: number;
+  file_exists: boolean;
+  thumbnail_rel_path: string | null;
+};
+export type ExportListPage = {
+  items: ExportLibraryRecord[];
+  next_cursor: string | null;
+  total_count: number;
+  unseen_count: number;
+};
 export type FfmpegCapabilities = {
   ffmpeg_version: string;
   ffprobe_version: string;
@@ -1145,6 +1286,11 @@ export type ProbeProjectResponse = {
   probe_info: ProbeInfo;
   project: ProjectRecord;
   suggested_start_seconds: number | null;
+};
+export type ProjectLibraryItem = {
+  project: ProjectRecord;
+  thumbnail_rel_path: string | null;
+  download_bytes: number;
 };
 /**
  * Metadata and validated workspace-relative playable paths returned to Editor v1.

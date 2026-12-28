@@ -5,11 +5,17 @@ import { IconButton } from './IconButton';
 
 export type ToastTone = 'neutral' | 'accent' | 'warning' | 'danger' | 'info';
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastInput {
   title: string;
   description?: string;
   tone?: ToastTone;
   durationMs?: number;
+  actions?: ToastAction[];
 }
 
 export interface ToastItem extends ToastInput {
@@ -89,6 +95,23 @@ export function ToastProvider({
               <div className="text-[13px] leading-5 font-medium text-kw-text">{item.title}</div>
               {item.description && (
                 <div className="text-[12px] leading-4 text-kw-text-muted">{item.description}</div>
+              )}
+              {item.actions && item.actions.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                  {item.actions.map((act) => (
+                    <button
+                      key={act.label}
+                      type="button"
+                      onClick={() => {
+                        act.onClick();
+                        dismissToast(item.id);
+                      }}
+                      className="text-[11px] leading-4 font-medium px-2 py-0.5 rounded-kw-sm bg-kw-raised border border-kw-border text-kw-text hover:border-kw-text-muted transition-colors duration-kw-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-accent"
+                    >
+                      {act.label}
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
             <IconButton

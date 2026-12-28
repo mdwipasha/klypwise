@@ -1991,6 +1991,197 @@ pub fn list_recent_projects(app: tauri::AppHandle) -> Result<Vec<ProjectRecord>,
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct ProjectLibraryItem {
+    pub project: ProjectRecord,
+    pub thumbnail_rel_path: Option<String>,
+    pub download_bytes: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct DeleteFreedOutcome {
+    pub deleted: bool,
+    pub freed_bytes: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct DeleteDownloadOutcome {
+    pub project: ProjectRecord,
+    pub freed_bytes: f64,
+}
+
+fn estimate_project_download_bytes(ws_root: &Path, store: &LocalStore, project_id: &str) -> u64 {
+    let mut total = 0u64;
+    if let Ok(paths) = ArtifactRepo::new(store).list_paths_for_project(project_id) {
+        for rel in paths {
+            if let Ok(abs) = security::resolve_workspace_path_with_root(ws_root, &rel) {
+                if let Ok(meta) = std::fs::metadata(&abs) {
+                    total = total.saturating_add(meta.len());
+                }
+            }
+        }
+    }
+    if let Ok(comp_abs) = security::resolve_workspace_path_with_root(
+        ws_root,
+        &format!("projects/{}/composition.json", project_id),
+    ) {
+        if let Ok(meta) = std::fs::metadata(&comp_abs) {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+/// Lists up to 500 projects with local thumbnail paths and cached download byte estimates.
+#[tauri::command]
+#[specta::specta]
+pub fn list_projects_library(
+    app: tauri::AppHandle,
+    sort: Option<String>,
+) -> Result<Vec<ProjectLibraryItem>, AppCommandError> {
+    let (ws_root, store, _) = deps_from_app(&app)?;
+    let mut projects = ProjectRepo::new(&store).list_recent(500).map_err(|e| {
+        let msg = security::redact_sensitive_text(&e.to_string());
+        AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+    })?;
+
+    if sort.as_deref() == Some("name") {
+        projects.sort_by_key(|a| a.title.to_lowercase());
+    }
+
+    let items = projects
+        .into_iter()
+        .map(|project| {
+            let thumbnail_rel_path =
+                crate::thumbnail_fetch::resolve_project_thumbnail_if_exists(&ws_root, &project.id);
+            let download_bytes =
+                estimate_project_download_bytes(&ws_root, &store, &project.id) as f64;
+            ProjectLibraryItem {
+                project,
+                thumbnail_rel_path,
+                download_bytes,
+            }
+        })
+        .collect();
+    Ok(items)
+}
+
+/// Deletes a project and returns exact bytes freed (project folder + unreferenced artifacts + thumbnail).
+#[tauri::command]
+#[specta::specta]
+pub fn delete_project_with_stats(
+    app: tauri::AppHandle,
+    project_id: String,
+) -> Result<DeleteFreedOutcome, AppCommandError> {
+    let (ws_root, store, _) = deps_from_app(&app)?;
+    let mut freed = 0u64;
+
+    if let Ok(unreferenced) =
+        ArtifactRepo::new(&store).delete_for_project_and_collect_unreferenced_paths(&project_id)
+    {
+        for rel in unreferenced {
+            if let Ok(abs) = security::resolve_workspace_path_with_root(&ws_root, &rel) {
+                if abs.is_file() {
+                    freed =
+                        freed.saturating_add(std::fs::metadata(&abs).map(|m| m.len()).unwrap_or(0));
+                    let _ = std::fs::remove_file(&abs);
+                }
+            }
+        }
+    }
+
+    if let Ok(proj_dir) =
+        security::resolve_workspace_path_with_root(&ws_root, &format!("projects/{}", project_id))
+    {
+        if proj_dir.is_dir() {
+            freed = freed.saturating_add(crate::thumbnail_fetch::dir_size_bytes(&proj_dir));
+        }
+    }
+    freed = freed.saturating_add(crate::thumbnail_fetch::remove_project_thumbnail(
+        &ws_root,
+        &project_id,
+    ));
+
+    let deleted = ProjectRepo::new(&store)
+        .delete(&ws_root, &project_id)
+        .map_err(|e| {
+            let msg = security::redact_sensitive_text(&e.to_string());
+            AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+        })?;
+
+    Ok(DeleteFreedOutcome {
+        deleted,
+        freed_bytes: freed as f64,
+    })
+}
+
+/// Deletes cached download data for a project while preserving the project record, returning bytes freed.
+#[tauri::command]
+#[specta::specta]
+pub fn delete_project_download_data_with_stats(
+    app: tauri::AppHandle,
+    project_id: String,
+) -> Result<DeleteDownloadOutcome, AppCommandError> {
+    let (ws_root, store, _) = deps_from_app(&app)?;
+    let coordinator = app
+        .try_state::<JobCoordinator>()
+        .map(|s| (*s).clone())
+        .unwrap_or_default();
+
+    if let Some(active_id) = coordinator.active_job_id() {
+        if let Ok(Some(active_job)) = JobRepo::new(&store).get(&active_id) {
+            if active_job.project_id == project_id {
+                return Err(AppCommandError::simple(
+                    "E_JOB_BUSY",
+                    "Hentikan proses yang sedang berjalan sebelum menghapus data unduhan."
+                        .to_string(),
+                    "Cannot delete download data while project job is active".to_string(),
+                ));
+            }
+        }
+    }
+
+    let mut freed = 0u64;
+    let unreferenced_paths = ArtifactRepo::new(&store)
+        .delete_for_project_and_collect_unreferenced_paths(&project_id)
+        .map_err(|e| {
+            let msg = security::redact_sensitive_text(&e.to_string());
+            AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+        })?;
+
+    for rel in unreferenced_paths {
+        if let Ok(abs) = security::resolve_workspace_path_with_root(&ws_root, &rel) {
+            if abs.is_file() {
+                freed = freed.saturating_add(std::fs::metadata(&abs).map(|m| m.len()).unwrap_or(0));
+                let _ = std::fs::remove_file(&abs);
+            }
+        }
+    }
+
+    if let Ok(comp_abs) = security::resolve_workspace_path_with_root(
+        &ws_root,
+        &format!("projects/{}/composition.json", project_id),
+    ) {
+        if comp_abs.is_file() {
+            freed =
+                freed.saturating_add(std::fs::metadata(&comp_abs).map(|m| m.len()).unwrap_or(0));
+            let _ = std::fs::remove_file(&comp_abs);
+        }
+    }
+
+    let project = ProjectRepo::new(&store)
+        .clear_downloaded_data(&project_id)
+        .map_err(|e| {
+            let msg = security::redact_sensitive_text(&e.to_string());
+            AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+        })?;
+
+    Ok(DeleteDownloadOutcome {
+        project,
+        freed_bytes: freed as f64,
+    })
+}
+
 /// Deletes a project record from SQLite and removes its `projects/<id>` workspace directory.
 #[tauri::command]
 #[specta::specta]
@@ -2755,6 +2946,229 @@ pub fn list_export_jobs(
         AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
     })?;
     Ok(all.into_iter().filter(|j| j.kind == "export").collect())
+}
+
+const SETTING_EXPORTS_LAST_SEEN_AT: &str = "exports_last_seen_at";
+
+fn move_file_to_recycle_bin(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::{
+            SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+            FO_DELETE, SHFILEOPSTRUCTW,
+        };
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        wide.push(0);
+        wide.push(0);
+
+        let mut op = SHFILEOPSTRUCTW {
+            hwnd: std::ptr::null_mut(),
+            wFunc: FO_DELETE,
+            pFrom: wide.as_ptr(),
+            pTo: std::ptr::null(),
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
+            fAnyOperationsAborted: 0,
+            hNameMappings: std::ptr::null_mut(),
+            lpszProgressTitle: std::ptr::null(),
+        };
+        // SAFETY: `wide` is live and double-null-terminated across the synchronous Win32 call.
+        let code = unsafe { SHFileOperationW(&mut op) };
+        if code != 0 {
+            return Err(format!("SHFileOperationW failed with code {}", code));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("Recycle Bin is only implemented on Windows".to_string())
+    }
+}
+
+/// Lists global finalized exports for the "Hasil klip" library with filtering, search & cursor pagination.
+#[tauri::command]
+#[specta::specta]
+pub fn list_exports(
+    app: tauri::AppHandle,
+    filter: Option<String>,
+    query: Option<String>,
+    cursor: Option<String>,
+    limit: Option<u32>,
+) -> Result<crate::store::ExportListPage, AppCommandError> {
+    let (ws_root, store, _) = deps_from_app(&app)?;
+    let repo = crate::store::ExportLibraryRepo::new(&store);
+    let _ = repo.sync_missing_from_jobs();
+
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let last_seen_at = store
+        .get_setting(SETTING_EXPORTS_LAST_SEEN_AT)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+
+    repo.list(crate::store::ExportListQuery {
+        ws_root: &ws_root,
+        filter: filter.as_deref().unwrap_or("all"),
+        query: query.as_deref().unwrap_or(""),
+        cursor: cursor.as_deref(),
+        limit: limit.unwrap_or(40) as usize,
+        now_secs,
+        last_seen_at,
+    })
+    .map_err(|e| {
+        let msg = security::redact_sensitive_text(&e.to_string());
+        AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+    })
+}
+
+/// Removes an entry from the "Hasil klip" list and deletes its cached thumbnail (keeps the output file).
+#[tauri::command]
+#[specta::specta]
+pub fn delete_export_entry(
+    app: tauri::AppHandle,
+    export_id: String,
+) -> Result<bool, AppCommandError> {
+    let (ws_root, store, _) = deps_from_app(&app)?;
+    crate::store::ExportLibraryRepo::new(&store)
+        .delete_entry(&ws_root, &export_id)
+        .map_err(|e| {
+            let msg = security::redact_sensitive_text(&e.to_string());
+            AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+        })
+}
+
+/// Moves the exported video file (strictly confined to the output directory) to the Windows
+/// Recycle Bin, then deletes the library row and cached thumbnail.
+#[tauri::command]
+#[specta::specta]
+pub fn trash_export_file(
+    app: tauri::AppHandle,
+    export_id: String,
+) -> Result<bool, AppCommandError> {
+    let (ws_root, store, _) = deps_from_app(&app)?;
+    let repo = crate::store::ExportLibraryRepo::new(&store);
+    let Some(entry) = repo.get(&export_id, &ws_root).map_err(|e| {
+        let msg = security::redact_sensitive_text(&e.to_string());
+        AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+    })?
+    else {
+        return Ok(false);
+    };
+
+    let requested = PathBuf::from(&entry.output_path);
+    if requested.is_file() {
+        let allowed = default_export_output_dir()?;
+        let canon_req = std::fs::canonicalize(&requested).unwrap_or(requested.clone());
+        let canon_allowed = std::fs::canonicalize(&allowed).unwrap_or(allowed);
+        if !canon_req.starts_with(&canon_allowed) {
+            return Err(AppCommandError::simple(
+                "E_UNKNOWN",
+                "File berada di luar folder output yang diizinkan.".to_string(),
+                "Refused to trash file outside configured export directory".to_string(),
+            ));
+        }
+        move_file_to_recycle_bin(&canon_req).map_err(|e| {
+            let msg = security::redact_sensitive_text(&e);
+            AppCommandError::simple(
+                "E_UNKNOWN",
+                "Gagal memindahkan file ke Recycle Bin.".to_string(),
+                msg,
+            )
+        })?;
+    }
+
+    repo.delete_entry(&ws_root, &export_id).map_err(|e| {
+        let msg = security::redact_sensitive_text(&e.to_string());
+        AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+    })
+}
+
+/// Marks the "Hasil klip" library as viewed now and clears the unseen badge count.
+#[tauri::command]
+#[specta::specta]
+pub fn mark_exports_seen(app: tauri::AppHandle) -> Result<u32, AppCommandError> {
+    let (_, store, _) = deps_from_app(&app)?;
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let _ = store.set_setting(SETTING_EXPORTS_LAST_SEEN_AT, &now_secs.to_string());
+    Ok(0)
+}
+
+/// Returns the number of succeeded exports created since the user last visited "Hasil klip".
+#[tauri::command]
+#[specta::specta]
+pub fn get_exports_unseen_count(app: tauri::AppHandle) -> Result<u32, AppCommandError> {
+    let (_, store, _) = deps_from_app(&app)?;
+    let repo = crate::store::ExportLibraryRepo::new(&store);
+    let _ = repo.sync_missing_from_jobs();
+    let last_seen_at = store
+        .get_setting(SETTING_EXPORTS_LAST_SEEN_AT)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    repo.count_unseen(last_seen_at).map_err(|e| {
+        let msg = security::redact_sensitive_text(&e.to_string());
+        AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+    })
+}
+
+/// Lazily backfills missing thumbnails for existing finalized exports via `SidecarSupervisor`.
+#[tauri::command]
+#[specta::specta]
+pub async fn backfill_export_thumbnails(
+    app: tauri::AppHandle,
+    limit: Option<u32>,
+) -> Result<u32, AppCommandError> {
+    let (ws_root, store, in_use) = deps_from_app(&app)?;
+    let repo = crate::store::ExportLibraryRepo::new(&store);
+    let _ = repo.sync_missing_from_jobs();
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let page = repo
+        .list(crate::store::ExportListQuery {
+            ws_root: &ws_root,
+            filter: "all",
+            query: "",
+            cursor: None,
+            limit: limit.unwrap_or(12).clamp(1, 50) as usize,
+            now_secs,
+            last_seen_at: 0,
+        })
+        .map_err(|e| {
+            let msg = security::redact_sensitive_text(&e.to_string());
+            AppCommandError::simple("E_UNKNOWN", msg.clone(), msg)
+        })?;
+
+    let resolver = ComponentResolver::new(ws_root.clone(), store, in_use);
+    let mut created = 0u32;
+    for item in page.items {
+        if item.file_exists && item.thumbnail_rel_path.is_none() {
+            let out_abs = PathBuf::from(&item.output_path);
+            if crate::thumbnails::extract_export_thumbnail(
+                &ws_root,
+                &resolver,
+                &item.id,
+                &out_abs,
+                item.duration_ms,
+            )
+            .await
+            .is_ok()
+            {
+                created += 1;
+            }
+        }
+    }
+    Ok(created)
 }
 
 /// Estimates pre-start caption transcription ETA range for the saved composition's timeline.

@@ -17,6 +17,7 @@ export interface AppShellProps {
   onOpenCommandPalette: () => void;
   onOpenComponentHealth: () => void;
   healthState: ComponentHealthState;
+  clipsBadgeCount?: number;
   headerBreadcrumbs?: string[];
   headerChipJob: JobRecord | null;
   headerChipEvent: JobEventPayload | null;
@@ -34,6 +35,7 @@ export function AppShell({
   onOpenCommandPalette,
   onOpenComponentHealth,
   healthState,
+  clipsBadgeCount = 0,
   headerBreadcrumbs,
   headerChipJob,
   headerChipEvent,
@@ -67,6 +69,7 @@ export function AppShell({
         onOpenCommandPalette={onOpenCommandPalette}
         onOpenComponentHealth={onOpenComponentHealth}
         healthState={healthState}
+        clipsBadgeCount={clipsBadgeCount}
       />
 
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
