@@ -1733,7 +1733,7 @@ impl<'a> ProjectRepo<'a> {
     }
 
     /// Deletes a project record from SQLite and removes its confined `projects/<id>` directory
-    /// via `security::resolve_workspace_path_with_root`.
+    /// and cached project thumbnail (`cache/thumbs/<id>.jpg`) via `security::resolve_workspace_path_with_root`.
     pub fn delete(&self, ws_root: &Path, project_id: &str) -> Result<bool, StoreError> {
         Self::validate_project_id(project_id)?;
         let rel_dir = format!("projects/{}", project_id);
@@ -1743,6 +1743,7 @@ impl<'a> ProjectRepo<'a> {
         if target_dir.exists() {
             std::fs::remove_dir_all(&target_dir)?;
         }
+        let _ = crate::thumbnail_fetch::remove_project_thumbnail(ws_root, project_id);
 
         let conn = self.store.lock_conn()?;
         let changed = conn.execute("DELETE FROM projects WHERE id = ?1", params![project_id])?;

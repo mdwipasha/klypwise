@@ -1611,6 +1611,23 @@ pub async fn execute_export_job(
         });
     }
 
+    // Non-fatal: extract a 190x338 JPEG thumbnail (~1 s in) from the finalized output file.
+    if let Err(thumb_err) = crate::thumbnails::extract_export_thumbnail(
+        &ws_root,
+        &resolver,
+        &job_id,
+        &final_path,
+        total_duration_ms.min(u32::MAX as u64) as u32,
+    )
+    .await
+    {
+        tracing::warn!(
+            "Export thumbnail extraction skipped for job {}: {}",
+            job_id,
+            thumb_err
+        );
+    }
+
     // ── Success ─────────────────────────────────────────────────────────
 
     let outcome = ExportOutcome {

@@ -47,6 +47,7 @@ futures-util = "=0.3.31"
 zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 uuid = { version = "=1.18.1", features = ["v4"] }
 url = "=2.5.9"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "webp"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.59.0", features = [
@@ -62,6 +63,7 @@ windows-sys = { version = "=0.59.0", features = [
     "Win32_System_Console",
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
     "Win32_Graphics_Gdi",
 ] }
 

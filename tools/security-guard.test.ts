@@ -76,15 +76,19 @@ describe('Security Baseline Guard', () => {
     expect(assetProtocol.enable).toBe(true);
     expect(Array.isArray(assetProtocol.scope)).toBe(true);
     expect(assetProtocol.scope).toEqual([
-      '$LOCALAPPDATA/Klypwise/cache/**',
+      '$LOCALAPPDATA/Klypwise/cache/thumbs/**',
+      '$LOCALAPPDATA/Klypwise/cache/exports-thumbs/**',
+      '$LOCALAPPDATA/Klypwise/cache/previews/**',
       '$LOCALAPPDATA/Klypwise/projects/**',
-      '$LOCALAPPDATA/Klypwise-Dev/cache/**',
+      '$LOCALAPPDATA/Klypwise-Dev/cache/thumbs/**',
+      '$LOCALAPPDATA/Klypwise-Dev/cache/exports-thumbs/**',
+      '$LOCALAPPDATA/Klypwise-Dev/cache/previews/**',
       '$LOCALAPPDATA/Klypwise-Dev/projects/**',
     ]);
 
     for (const entry of assetProtocol.scope) {
       expect(entry).toMatch(
-        /^(\$LOCALAPPDATA|%LOCALAPPDATA%)[/\\]Klypwise(-Dev)?[/\\](cache|projects)[/\\]\*\*$/
+        /^(\$LOCALAPPDATA|%LOCALAPPDATA%)[/\\]Klypwise(-Dev)?[/\\](cache[/\\](thumbs|exports-thumbs|previews)|projects)[/\\]\*\*$/
       );
       expect(entry).not.toContain('..');
     }

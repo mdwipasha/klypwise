@@ -1931,6 +1931,27 @@ pub async fn probe_youtube_url(
         let _ = probe::cleanup_probe_handle(&outcome.handle);
     }
 
+    // Non-fatal safe thumbnail fetch (HTTPS, YouTube image host allowlist, <=500 KB, re-encoded JPEG).
+    if let Some(ref thumb_url) = outcome.thumbnail_url {
+        if crate::thumbnail_fetch::resolve_project_thumbnail_if_exists(&ws_root, &project.id)
+            .is_none()
+        {
+            if let Err(err) = crate::thumbnail_fetch::fetch_and_store_project_thumbnail(
+                &ws_root,
+                &project.id,
+                thumb_url,
+            )
+            .await
+            {
+                tracing::warn!(
+                    "Project thumbnail fetch skipped for {}: {}",
+                    project.id,
+                    err
+                );
+            }
+        }
+    }
+
     Ok(ProbeProjectResponse {
         probe_info: outcome.info,
         project,

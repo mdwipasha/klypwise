@@ -397,6 +397,147 @@ where
     Ok(manifest)
 }
 
+pub const EXPORT_THUMB_WIDTH_PX: u32 = 190;
+pub const EXPORT_THUMB_HEIGHT_PX: u32 = 338;
+pub const EXPORT_THUMB_TIMEOUT_SECS: u64 = 20;
+
+pub fn export_thumbnail_rel_path(export_id: &str) -> Result<String, ThumbnailError> {
+    if export_id.is_empty()
+        || export_id.len() > 80
+        || !export_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(ThumbnailError::Failed(format!(
+            "unsafe export_id '{}'",
+            export_id
+        )));
+    }
+    security::validate_path_segment(export_id)
+        .map_err(|e| ThumbnailError::Failed(e.to_string()))?;
+    Ok(format!("cache/exports-thumbs/{}.jpg", export_id))
+}
+
+pub fn resolve_export_thumbnail_if_exists(ws_root: &Path, export_id: &str) -> Option<String> {
+    let rel = export_thumbnail_rel_path(export_id).ok()?;
+    let abs = security::resolve_workspace_path_with_root(ws_root, &rel).ok()?;
+    if abs.is_file() {
+        Some(rel)
+    } else {
+        None
+    }
+}
+
+pub fn remove_export_thumbnail(ws_root: &Path, export_id: &str) -> u64 {
+    let Ok(rel) = export_thumbnail_rel_path(export_id) else {
+        return 0;
+    };
+    let Ok(abs) = security::resolve_workspace_path_with_root(ws_root, &rel) else {
+        return 0;
+    };
+    if !abs.is_file() {
+        return 0;
+    }
+    let size = std::fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
+    let _ = std::fs::remove_file(&abs);
+    size
+}
+
+/// Extracts a single 9:16 190x338 JPEG thumbnail (~1 s into the finalized export file)
+/// strictly through `SidecarSupervisor` into `cache/exports-thumbs/<export_id>.jpg`.
+pub async fn extract_export_thumbnail(
+    ws_root: &Path,
+    resolver: &ComponentResolver,
+    export_id: &str,
+    output_file_abs: &Path,
+    duration_ms: u32,
+) -> Result<String, ThumbnailError> {
+    if !output_file_abs.is_file() {
+        return Err(ThumbnailError::Failed("export output missing".to_string()));
+    }
+    let rel = export_thumbnail_rel_path(export_id)?;
+    let target_abs = security::resolve_workspace_path_with_root(ws_root, &rel)
+        .map_err(|e| ThumbnailError::Failed(e.to_string()))?;
+    if let Some(parent) = target_abs.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| ThumbnailError::Io(e.to_string()))?;
+    }
+
+    let tmp_rel = format!("cache/tmp/exp_thumb_{}.jpg", uuid::Uuid::new_v4().simple());
+    let tmp_abs = security::resolve_workspace_path_with_root(ws_root, &tmp_rel)
+        .map_err(|e| ThumbnailError::Failed(e.to_string()))?;
+    if let Some(parent) = tmp_abs.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| ThumbnailError::Io(e.to_string()))?;
+    }
+
+    let resolved_ff = resolver
+        .resolve_executable("ffmpeg", "ffmpeg.exe")
+        .map_err(|e: ResolverError| ThumbnailError::ComponentMissing(e.to_string()))?;
+
+    let seek_secs = if duration_ms >= 1500 {
+        1.0
+    } else if duration_ms > 200 {
+        (duration_ms as f64) / 2000.0
+    } else {
+        0.0
+    };
+    let vf = format!(
+        "scale={}:{}:force_original_aspect_ratio=increase,crop={}:{}",
+        EXPORT_THUMB_WIDTH_PX,
+        EXPORT_THUMB_HEIGHT_PX,
+        EXPORT_THUMB_WIDTH_PX,
+        EXPORT_THUMB_HEIGHT_PX
+    );
+
+    let env = SidecarEnv::for_component("ffmpeg", ws_root);
+    let spec = SidecarSpec::new(
+        &resolved_ff.path,
+        [
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-ss",
+            &format!("{:.3}", seek_secs),
+            "-i",
+            &output_file_abs.to_string_lossy(),
+            "-frames:v",
+            "1",
+            "-vf",
+            &vf,
+            "-q:v",
+            "4",
+            &tmp_abs.to_string_lossy(),
+        ],
+    )
+    .with_component_env(&env)
+    .map_err(|e| ThumbnailError::Io(e.to_string()))?
+    .timeout(Duration::from_secs(EXPORT_THUMB_TIMEOUT_SECS));
+
+    let supervisor = SidecarSupervisor::new();
+    let res = supervisor
+        .run_to_completion(&spec, None)
+        .await
+        .map_err(|e: SidecarError| ThumbnailError::Failed(e.to_string()));
+    if let Err(err) = res {
+        let _ = std::fs::remove_file(&tmp_abs);
+        return Err(err);
+    }
+
+    if !tmp_abs.is_file() {
+        return Err(ThumbnailError::Failed(
+            "ffmpeg exited without writing export thumbnail".to_string(),
+        ));
+    }
+    if let Err(e) = std::fs::rename(&tmp_abs, &target_abs) {
+        std::fs::copy(&tmp_abs, &target_abs).map_err(|ce| {
+            let _ = std::fs::remove_file(&tmp_abs);
+            ThumbnailError::Io(format!("{} / {}", e, ce))
+        })?;
+        let _ = std::fs::remove_file(&tmp_abs);
+    }
+    Ok(rel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,6 +605,31 @@ mod tests {
                 .await
                 .unwrap_err();
         assert!(matches!(res, ThumbnailError::Cancelled));
+    }
+
+    #[test]
+    fn test_export_thumbnail_path_safety_and_cleanup() {
+        assert!(export_thumbnail_rel_path("../escape").is_err());
+        assert!(export_thumbnail_rel_path("a/b").is_err());
+        assert!(export_thumbnail_rel_path("CON").is_err());
+        assert_eq!(
+            export_thumbnail_rel_path("exp-job_001").unwrap(),
+            "cache/exports-thumbs/exp-job_001.jpg"
+        );
+
+        let tmp = TempDir::new().unwrap();
+        let ws = security::ensure_workspace_with_root(tmp.path()).unwrap();
+        let rel = export_thumbnail_rel_path("exp-job_001").unwrap();
+        let abs = ws.join(&rel);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        std::fs::write(&abs, b"fake-jpeg").unwrap();
+        assert_eq!(
+            resolve_export_thumbnail_if_exists(&ws, "exp-job_001").as_deref(),
+            Some("cache/exports-thumbs/exp-job_001.jpg")
+        );
+        let freed = remove_export_thumbnail(&ws, "exp-job_001");
+        assert_eq!(freed, 9);
+        assert!(resolve_export_thumbnail_if_exists(&ws, "exp-job_001").is_none());
     }
 
     #[tokio::test]

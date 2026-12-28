@@ -17,9 +17,13 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "$LOCALAPPDATA/Klypwise/cache/**",
+          "$LOCALAPPDATA/Klypwise/cache/thumbs/**",
+          "$LOCALAPPDATA/Klypwise/cache/exports-thumbs/**",
+          "$LOCALAPPDATA/Klypwise/cache/previews/**",
           "$LOCALAPPDATA/Klypwise/projects/**",
-          "$LOCALAPPDATA/Klypwise-Dev/cache/**",
+          "$LOCALAPPDATA/Klypwise-Dev/cache/thumbs/**",
+          "$LOCALAPPDATA/Klypwise-Dev/cache/exports-thumbs/**",
+          "$LOCALAPPDATA/Klypwise-Dev/cache/previews/**",
           "$LOCALAPPDATA/Klypwise-Dev/projects/**"
         ]
       }

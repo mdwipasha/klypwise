@@ -30,6 +30,7 @@ pub mod security;
 pub mod sidecars;
 pub mod speech;
 pub mod store;
+pub mod thumbnail_fetch;
 pub mod thumbnails;
 pub mod updater;
 pub mod url_intake;
