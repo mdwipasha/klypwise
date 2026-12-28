@@ -9,8 +9,8 @@ import {
   useState,
 } from 'react';
 
-export type CommandScope = 'modal' | 'editor' | 'global';
-export type CommandGroup = 'navigation' | 'actions' | 'editor';
+export type CommandScope = 'modal' | 'range' | 'editor' | 'global';
+export type CommandGroup = 'navigation' | 'actions' | 'range' | 'editor';
 
 export interface ShortcutSpec {
   /**
@@ -44,7 +44,7 @@ export interface ShortcutConflict {
   commandIds: [string, string];
 }
 
-const SCOPE_PRIORITY: readonly CommandScope[] = ['modal', 'editor', 'global'];
+const SCOPE_PRIORITY: readonly CommandScope[] = ['modal', 'range', 'editor', 'global'];
 
 const MODIFIER_ALIASES: Record<string, 'Mod' | 'Alt' | 'Shift'> = {
   ctrl: 'Mod',
@@ -71,6 +71,12 @@ function normalizeKeyToken(rawKey: string, code?: string): string | null {
   // Ignore bare modifier presses
   if (['Control', 'Shift', 'Alt', 'Meta', 'OS'].includes(trimmed)) {
     return null;
+  }
+  if (code === 'BracketLeft' || rawKey === '[' || rawKey === '{') {
+    return '[';
+  }
+  if (code === 'BracketRight' || rawKey === ']' || rawKey === '}') {
+    return ']';
   }
   if (trimmed.length === 1) {
     return trimmed.toUpperCase();

@@ -1,58 +1,297 @@
 import { SupportedLocale, t } from '@klypwise/i18n';
-import { MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ExternalLink, Info, Pause, Play, Repeat, RotateCcw } from 'lucide-react';
+import {
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { RegisteredCommand, useRegisterCommands } from '../commands/shortcutRegistry';
 import {
   AppCommandError,
   commands,
-  JobEventPayload,
   JobRecord,
   PreviewConfigResponse,
   ProjectRecord,
 } from '../ipc/bindings';
+import {
+  Banner,
+  Button,
+  Panel,
+  SegmentedControl,
+  Switch,
+  TimecodeInput,
+  toErrorBannerModel,
+} from '../ui';
 import { BridgeFallbackInfo, BridgePreviewState } from '../utils/bridgeClient';
-import { formatDownloadEstimateSummary } from '../utils/etaFormat';
+import { formatShortDurationUnit, roundDisplaySeconds } from '../utils/etaFormat';
 import { formatDurationHms } from '../utils/format';
 import {
+  DEFAULT_RANGE_HANDLE_SECONDS,
   estimateDownloadSeconds,
   formatTimecodeInput,
-  parseTimecode,
+  nudgeTimecode,
   validateClipRange,
 } from '../utils/timecode';
 import { BridgePlayer, BridgePlayerControls } from './BridgePlayer';
-import { ErrorBanner, toErrorBannerModel } from './ErrorBanner';
-import { OperationPanel } from './OperationPanel';
 
 interface RangePickerViewProps {
   locale: SupportedLocale;
   project: ProjectRecord;
   previewConfig: PreviewConfigResponse;
-  projectJob?: JobRecord | null;
-  projectJobEvent?: JobEventPayload | null;
-  busyJobError?: AppCommandError | null;
   onBackHome: () => void;
   onOpenDiagnostics: () => void;
-  onOpenComponents?: () => void;
   onProjectUpdated: (project: ProjectRecord) => void;
   onStartGenerate?: (projectId: string) => Promise<JobRecord | null>;
-  onCancelJob?: (jobId: string) => Promise<void>;
-  onRetryJob?: (jobId: string) => Promise<JobRecord | null>;
-  onOpenEditor?: () => void;
+  onNavigateDownloading?: (project: ProjectRecord, job: JobRecord) => void;
+}
+
+const DETAIL_WINDOW_PRESETS_MIN = [1, 5, 15, 60] as const;
+
+function snapTenth(seconds: number, min: number, max: number): number {
+  const rounded = Math.round(seconds * 10) / 10;
+  return Math.max(min, Math.min(max, Number(rounded.toFixed(1))));
+}
+
+function formatEstimateParts(
+  estimateSeconds: number,
+  locale: SupportedLocale
+): { point: string; range: string } {
+  const pointSec = Number.isFinite(estimateSeconds) && estimateSeconds > 0 ? estimateSeconds : 10;
+  const lowRaw = Math.max(1, pointSec * 0.85);
+  const highRaw = Math.max(lowRaw, pointSec * 1.3);
+  const pointText =
+    pointSec < 10
+      ? t('job.etaFewSeconds', undefined, locale)
+      : formatShortDurationUnit(roundDisplaySeconds(pointSec), locale);
+  const lowRounded = roundDisplaySeconds(lowRaw);
+  const highRounded = Math.max(lowRounded, roundDisplaySeconds(highRaw));
+  const rangeText =
+    lowRounded < 60 && highRounded < 60
+      ? `${lowRounded}–${highRounded} ${locale === 'id' ? 'dtk' : 's'}`
+      : `${formatShortDurationUnit(lowRounded, locale)}–${formatShortDurationUnit(highRounded, locale)}`;
+  const pointLabel =
+    pointSec < 10
+      ? pointText
+      : t('range.downloadEstimateValue', { point: pointText, range: '' }, locale)
+          .replace('()', '')
+          .trim();
+  return {
+    point: pointLabel,
+    range: `(${rangeText})`,
+  };
+}
+
+function formatCompactMmSs(seconds: number): string {
+  const whole = Math.max(0, Math.round(seconds));
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const s = whole % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+interface RangeBarProps {
+  testId: string;
+  ariaLabel: string;
+  startAriaLabel: string;
+  endAriaLabel: string;
+  windowStart: number;
+  windowEnd: number;
+  videoDuration: number;
+  rangeStart: number;
+  rangeEnd: number;
+  playhead: number;
+  showPlayhead: boolean;
+  onChangeStart: (sec: number) => void;
+  onChangeEnd: (sec: number) => void;
+  onSeek?: (sec: number) => void;
+  heightClass?: string;
+}
+
+function RangeBar({
+  testId,
+  ariaLabel,
+  startAriaLabel,
+  endAriaLabel,
+  windowStart,
+  windowEnd,
+  videoDuration,
+  rangeStart,
+  rangeEnd,
+  playhead,
+  showPlayhead,
+  onChangeStart,
+  onChangeEnd,
+  onSeek,
+  heightClass = 'h-12',
+}: RangeBarProps) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef<'start' | 'end' | null>(null);
+
+  const span = Math.max(1, windowEnd - windowStart);
+  const toPct = (sec: number) => Math.max(0, Math.min(100, ((sec - windowStart) / span) * 100));
+  const secFromClientX = (clientX: number): number | null => {
+    if (!Number.isFinite(clientX)) return null;
+    const el = trackRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    return snapTenth(windowStart + ratio * span, 0, videoDuration);
+  };
+
+  const handlePointerDownHandle =
+    (which: 'start' | 'end') => (ev: ReactPointerEvent<HTMLButtonElement>) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      draggingRef.current = which;
+      if (typeof ev.currentTarget.setPointerCapture === 'function') {
+        try {
+          ev.currentTarget.setPointerCapture(ev.pointerId);
+        } catch {
+          // Synthetic jsdom pointer events may not register active pointer IDs
+        }
+      }
+      const next = secFromClientX(ev.clientX);
+      if (next !== null) {
+        if (which === 'start') onChangeStart(next);
+        else onChangeEnd(next);
+      }
+    };
+
+  const handlePointerMoveHandle = (ev: ReactPointerEvent<HTMLButtonElement>) => {
+    const which = draggingRef.current;
+    if (!which) return;
+    const next = secFromClientX(ev.clientX);
+    if (next === null) return;
+    if (which === 'start') onChangeStart(next);
+    else onChangeEnd(next);
+  };
+
+  const handlePointerUpHandle = (ev: ReactPointerEvent<HTMLButtonElement>) => {
+    if (draggingRef.current && typeof ev.currentTarget.releasePointerCapture === 'function') {
+      try {
+        ev.currentTarget.releasePointerCapture(ev.pointerId);
+      } catch {
+        // Ignore if not captured
+      }
+    }
+    draggingRef.current = null;
+  };
+
+  const handleTrackClick = (ev: ReactMouseEvent<HTMLDivElement>) => {
+    if (!onSeek || draggingRef.current) return;
+    const next = secFromClientX(ev.clientX);
+    if (next !== null) {
+      onSeek(next);
+    }
+  };
+
+  const handleSliderKeyDown =
+    (which: 'start' | 'end') => (ev: ReactKeyboardEvent<HTMLButtonElement>) => {
+      if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+      ev.preventDefault();
+      const step = ev.shiftKey ? 5 : 1;
+      const delta = ev.key === 'ArrowRight' ? step : -step;
+      if (which === 'start') {
+        onChangeStart(snapTenth(rangeStart + delta, 0, videoDuration));
+      } else {
+        onChangeEnd(snapTenth(rangeEnd + delta, 0, videoDuration));
+      }
+    };
+
+  const startPct = toPct(rangeStart);
+  const endPct = toPct(rangeEnd);
+  const playheadPct = toPct(playhead);
+  const selectionVisible = rangeEnd >= windowStart && rangeStart <= windowEnd;
+  const playheadVisible = showPlayhead && playhead >= windowStart && playhead <= windowEnd;
+
+  return (
+    <div className="space-y-1.5">
+      <div
+        ref={trackRef}
+        data-testid={testId}
+        aria-label={ariaLabel}
+        onClick={handleTrackClick}
+        className={`relative w-full ${heightClass} rounded-kw-lg bg-kw-surface border border-kw-border select-none overflow-visible ${onSeek ? 'cursor-pointer' : ''}`}
+      >
+        {selectionVisible && (
+          <div
+            data-testid={`${testId}-selection`}
+            className="absolute top-1.5 bottom-1.5 rounded-kw-sm bg-kw-accent-weak border border-kw-accent pointer-events-none"
+            style={{
+              left: `${startPct}%`,
+              width: `${Math.max(0.8, endPct - startPct)}%`,
+            }}
+          />
+        )}
+
+        {playheadVisible && (
+          <div
+            data-testid={`${testId}-playhead`}
+            className="absolute top-0 bottom-0 w-0.5 bg-kw-text/90 pointer-events-none"
+            style={{ left: `${playheadPct}%` }}
+          />
+        )}
+
+        <button
+          type="button"
+          role="slider"
+          aria-label={startAriaLabel}
+          aria-valuemin={0}
+          aria-valuemax={Math.round(videoDuration * 10) / 10}
+          aria-valuenow={Math.round(rangeStart * 10) / 10}
+          aria-valuetext={formatTimecodeInput(rangeStart)}
+          data-testid={`${testId}-handle-start`}
+          onPointerDown={handlePointerDownHandle('start')}
+          onPointerMove={handlePointerMoveHandle}
+          onPointerUp={handlePointerUpHandle}
+          onPointerCancel={handlePointerUpHandle}
+          onKeyDown={handleSliderKeyDown('start')}
+          className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-8 rounded-kw-sm bg-kw-accent border border-kw-bg cursor-ew-resize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-accent focus-visible:ring-offset-2 focus-visible:ring-offset-kw-bg touch-none"
+          style={{ left: `${startPct}%` }}
+        />
+        <button
+          type="button"
+          role="slider"
+          aria-label={endAriaLabel}
+          aria-valuemin={0}
+          aria-valuemax={Math.round(videoDuration * 10) / 10}
+          aria-valuenow={Math.round(rangeEnd * 10) / 10}
+          aria-valuetext={formatTimecodeInput(rangeEnd)}
+          data-testid={`${testId}-handle-end`}
+          onPointerDown={handlePointerDownHandle('end')}
+          onPointerMove={handlePointerMoveHandle}
+          onPointerUp={handlePointerUpHandle}
+          onPointerCancel={handlePointerUpHandle}
+          onKeyDown={handleSliderKeyDown('end')}
+          className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-8 rounded-kw-sm bg-kw-accent border border-kw-bg cursor-ew-resize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-accent focus-visible:ring-offset-2 focus-visible:ring-offset-kw-bg touch-none"
+          style={{ left: `${endPct}%` }}
+        />
+      </div>
+
+      <div className="flex justify-between text-[11px] leading-4 font-mono kw-tnum text-kw-text-muted">
+        <span>{formatTimecodeInput(windowStart)}</span>
+        <span>{formatTimecodeInput(windowEnd)}</span>
+      </div>
+    </div>
+  );
 }
 
 export function RangePickerView({
   locale,
   project,
   previewConfig,
-  projectJob = null,
-  projectJobEvent = null,
-  busyJobError = null,
   onBackHome,
   onOpenDiagnostics,
-  onOpenComponents,
   onProjectUpdated,
   onStartGenerate,
-  onCancelJob,
-  onRetryJob,
-  onOpenEditor,
+  onNavigateDownloading,
 }: RangePickerViewProps) {
   const videoDuration = Math.max(1, project.duration_seconds);
 
@@ -77,12 +316,17 @@ export function RangePickerView({
     return Math.min(videoDuration, initialStart + defaultWindow);
   }, [initialStart, previewConfig.max_range_seconds, project.range_end_ms, videoDuration]);
 
-  const [startInput, setStartInput] = useState<string>(() => formatTimecodeInput(initialStart));
-  const [endInput, setEndInput] = useState<string>(() => formatTimecodeInput(initialEnd));
+  const [startSeconds, setStartSeconds] = useState<number>(() =>
+    snapTenth(initialStart, 0, videoDuration)
+  );
+  const [endSeconds, setEndSeconds] = useState<number>(() =>
+    snapTenth(initialEnd, 0, videoDuration)
+  );
   const [currentTime, setCurrentTime] = useState<number>(initialStart);
   const [playerState, setPlayerState] = useState<BridgePreviewState>(
     project.preview_mode === 'embed' ? 'loading' : 'fallback'
   );
+  const [bridgeRetryNonce, setBridgeRetryNonce] = useState<number>(0);
   const [isAdPlaying, setIsAdPlaying] = useState<boolean>(false);
   const [loopEnabled, setLoopEnabled] = useState<boolean>(false);
   const [forceTimecodeOnly, setForceTimecodeOnly] = useState<boolean>(false);
@@ -97,25 +341,31 @@ export function RangePickerView({
           counterKind: 'fallback',
         }
   );
+  const [detailWindowMinutes, setDetailWindowMinutes] = useState<number>(() =>
+    videoDuration >= 3600 ? 5 : 1
+  );
+  const [autoFollowDetail, setAutoFollowDetail] = useState<boolean>(true);
+  const [fixedDetailCenter, setFixedDetailCenter] = useState<number>(
+    (initialStart + initialEnd) / 2
+  );
+
   const [saveError, setSaveError] = useState<AppCommandError | null>(null);
-  const [savedNotice, setSavedNotice] = useState<boolean>(false);
-  const [saving, setSaving] = useState<boolean>(false);
-  const [localJob, setLocalJob] = useState<JobRecord | null>(null);
   const [startingDownload, setStartingDownload] = useState<boolean>(false);
   const [generateError, setGenerateError] = useState<AppCommandError | null>(null);
 
   const playerRef = useRef<BridgePlayerControls | null>(null);
-  const timelineRef = useRef<HTMLDivElement | null>(null);
-  const draggingHandleRef = useRef<'start' | 'end' | null>(null);
   const recordedInitialProbeModeRef = useRef<string | null>(null);
 
   useEffect(() => {
-    setStartInput(formatTimecodeInput(initialStart));
-    setEndInput(formatTimecodeInput(initialEnd));
-    setCurrentTime(initialStart);
+    const nextStart = snapTenth(initialStart, 0, videoDuration);
+    const nextEnd = snapTenth(initialEnd, 0, videoDuration);
+    setStartSeconds(nextStart);
+    setEndSeconds(nextEnd);
+    setCurrentTime(nextStart);
+    setFixedDetailCenter((nextStart + nextEnd) / 2);
     setLoopEnabled(false);
-    setSavedNotice(false);
     setSaveError(null);
+    setGenerateError(null);
     if (project.preview_mode === 'embed') {
       setPlayerState('loading');
       setFallbackInfo(null);
@@ -129,7 +379,7 @@ export function RangePickerView({
         counterKind: 'fallback',
       });
     }
-  }, [initialEnd, initialStart, project.id, project.preview_mode]);
+  }, [initialEnd, initialStart, project.id, project.preview_mode, videoDuration]);
 
   useEffect(() => {
     if (project.preview_mode !== 'embed' && recordedInitialProbeModeRef.current !== project.id) {
@@ -147,18 +397,15 @@ export function RangePickerView({
     }
   }, [project.id, project.preview_mode]);
 
-  const parsedStart = useMemo(() => parseTimecode(startInput), [startInput]);
-  const parsedEnd = useMemo(() => parseTimecode(endInput), [endInput]);
-
   const validation = useMemo(
     () =>
       validateClipRange({
-        startSeconds: parsedStart,
-        endSeconds: parsedEnd,
+        startSeconds,
+        endSeconds,
         videoDurationSeconds: videoDuration,
         maxRangeSeconds: previewConfig.max_range_seconds,
       }),
-    [parsedEnd, parsedStart, previewConfig.max_range_seconds, videoDuration]
+    [endSeconds, previewConfig.max_range_seconds, startSeconds, videoDuration]
   );
 
   const isTimecodeOnlyActive = forceTimecodeOnly || fallbackInfo !== null;
@@ -167,6 +414,17 @@ export function RangePickerView({
     !isAdPlaying &&
     playerState !== 'loading' &&
     playerState !== 'fallback';
+
+  const canRetryPreview =
+    !forceTimecodeOnly &&
+    fallbackInfo !== null &&
+    (fallbackInfo.reason === 'ready_timeout' ||
+      fallbackInfo.reason === 'yt_html5_error' ||
+      fallbackInfo.reason === 'config_error_control' ||
+      fallbackInfo.reason === 'protocol_mismatch');
+
+  const isOwnerRestricted =
+    fallbackInfo?.reason === 'playable_in_embed_false' || fallbackInfo?.reason === 'embed_disabled';
 
   const handleBridgeReady = useCallback((ms: number) => {
     void commands
@@ -197,6 +455,12 @@ export function RangePickerView({
       .catch(() => undefined);
   }, []);
 
+  const handleRetryPreview = () => {
+    setFallbackInfo(null);
+    setPlayerState('loading');
+    setBridgeRetryNonce((prev) => prev + 1);
+  };
+
   const handleToggleForceTimecodeOnly = (checked: boolean) => {
     setForceTimecodeOnly(checked);
     setLoopEnabled(false);
@@ -214,39 +478,84 @@ export function RangePickerView({
     }
   };
 
-  const applyStartSeconds = (sec: number) => {
-    const clamped = Math.max(0, Math.min(videoDuration, Number(sec.toFixed(1))));
-    setStartInput(formatTimecodeInput(clamped));
-    setSavedNotice(false);
-  };
+  const applyStartSeconds = useCallback(
+    (sec: number) => {
+      const clamped = snapTenth(sec, 0, Math.max(0, endSeconds - 0.1));
+      setStartSeconds(clamped);
+      if (autoFollowDetail) {
+        setFixedDetailCenter((clamped + endSeconds) / 2);
+      }
+    },
+    [autoFollowDetail, endSeconds]
+  );
 
-  const applyEndSeconds = (sec: number) => {
-    const clamped = Math.max(0, Math.min(videoDuration, Number(sec.toFixed(1))));
-    setEndInput(formatTimecodeInput(clamped));
-    setSavedNotice(false);
-  };
+  const applyEndSeconds = useCallback(
+    (sec: number) => {
+      const clamped = snapTenth(sec, Math.min(videoDuration, startSeconds + 0.1), videoDuration);
+      setEndSeconds(clamped);
+      if (autoFollowDetail) {
+        setFixedDetailCenter((startSeconds + clamped) / 2);
+      }
+    },
+    [autoFollowDetail, startSeconds, videoDuration]
+  );
 
-  const nudgeStart = (deltaSeconds: number) => {
-    const base = parsedStart ?? 0;
-    applyStartSeconds(base + deltaSeconds);
-  };
+  const handleStartInputCommit = useCallback(
+    (sec: number) => {
+      const clamped = snapTenth(sec, 0, videoDuration);
+      setStartSeconds(clamped);
+      if (autoFollowDetail) {
+        setFixedDetailCenter((clamped + endSeconds) / 2);
+      }
+    },
+    [autoFollowDetail, endSeconds, videoDuration]
+  );
 
-  const nudgeEnd = (deltaSeconds: number) => {
-    const base = parsedEnd ?? initialEnd;
-    applyEndSeconds(base + deltaSeconds);
-  };
+  const handleEndInputCommit = useCallback(
+    (sec: number) => {
+      const clamped = snapTenth(sec, 0, videoDuration);
+      setEndSeconds(clamped);
+      if (autoFollowDetail) {
+        setFixedDetailCenter((startSeconds + clamped) / 2);
+      }
+    },
+    [autoFollowDetail, startSeconds, videoDuration]
+  );
 
-  const handleSetStartHere = () => {
+  const nudgeStart = useCallback(
+    (deltaSeconds: number) => {
+      applyStartSeconds(nudgeTimecode(startSeconds, deltaSeconds, 0, videoDuration));
+    },
+    [applyStartSeconds, startSeconds, videoDuration]
+  );
+
+  const nudgeEnd = useCallback(
+    (deltaSeconds: number) => {
+      applyEndSeconds(nudgeTimecode(endSeconds, deltaSeconds, 0, videoDuration));
+    },
+    [applyEndSeconds, endSeconds, videoDuration]
+  );
+
+  const handleSetStartHere = useCallback(() => {
     if (!playerControlsReady) return;
     applyStartSeconds(currentTime);
-  };
+  }, [applyStartSeconds, currentTime, playerControlsReady]);
 
-  const handleSetEndHere = () => {
+  const handleSetEndHere = useCallback(() => {
     if (!playerControlsReady) return;
     applyEndSeconds(currentTime);
-  };
+  }, [applyEndSeconds, currentTime, playerControlsReady]);
 
-  const handleToggleLoopRange = () => {
+  const handleTogglePlayPause = useCallback(() => {
+    if (isTimecodeOnlyActive || playerState === 'loading') return;
+    if (playerState === 'playing') {
+      playerRef.current?.pause();
+    } else {
+      playerRef.current?.play();
+    }
+  }, [isTimecodeOnlyActive, playerState]);
+
+  const handleToggleLoopRange = useCallback(() => {
     if (!validation.valid || isTimecodeOnlyActive) return;
     if (loopEnabled) {
       setLoopEnabled(false);
@@ -256,35 +565,110 @@ export function RangePickerView({
       playerRef.current?.play();
       setLoopEnabled(true);
     }
-  };
+  }, [isTimecodeOnlyActive, loopEnabled, validation]);
 
-  const handleSaveRange = async () => {
-    if (!validation.valid) return;
-    setSaving(true);
-    setSaveError(null);
-    setSavedNotice(false);
-    try {
-      const startMs = Math.round(validation.startSeconds * 1000);
-      const endMs = Math.round(validation.endSeconds * 1000);
-      const res = await commands.updateProjectRange(project.id, startMs, endMs);
-      if (res.status === 'ok') {
-        onProjectUpdated(res.data);
-        setSavedNotice(true);
-      } else {
-        setSaveError(res.error);
+  const handleSeekOverview = useCallback(
+    (sec: number) => {
+      setCurrentTime(sec);
+      if (!isTimecodeOnlyActive) {
+        playerRef.current?.seek(sec);
       }
-    } finally {
-      setSaving(false);
-    }
-  };
+      if (autoFollowDetail) {
+        setFixedDetailCenter(sec);
+      }
+    },
+    [autoFollowDetail, isTimecodeOnlyActive]
+  );
 
-  const activeDisplayedJob =
-    projectJob ?? (localJob && localJob.project_id === project.id ? localJob : null);
-  const activeJobState = projectJobEvent?.state ?? activeDisplayedJob?.status ?? null;
-  const isJobRunning = activeJobState === 'queued' || activeJobState === 'running';
+  const rangeCommands = useMemo<RegisteredCommand[]>(
+    () => [
+      {
+        id: 'range.setStart',
+        title: t('palette.rangeSetStart', undefined, locale),
+        group: 'range',
+        scope: 'range',
+        shortcuts: [{ combo: 'I', display: 'I' }],
+        enabled: playerControlsReady,
+        run: handleSetStartHere,
+      },
+      {
+        id: 'range.setEnd',
+        title: t('palette.rangeSetEnd', undefined, locale),
+        group: 'range',
+        scope: 'range',
+        shortcuts: [{ combo: 'O', display: 'O' }],
+        enabled: playerControlsReady,
+        run: handleSetEndHere,
+      },
+      {
+        id: 'range.nudgeStartBack1',
+        title: t('palette.rangeNudgeStartBack1', undefined, locale),
+        group: 'range',
+        scope: 'range',
+        shortcuts: [{ combo: '[', display: '[' }],
+        run: () => nudgeStart(-1),
+      },
+      {
+        id: 'range.nudgeStartFwd1',
+        title: t('palette.rangeNudgeStartFwd1', undefined, locale),
+        group: 'range',
+        scope: 'range',
+        shortcuts: [{ combo: ']', display: ']' }],
+        run: () => nudgeStart(1),
+      },
+      {
+        id: 'range.nudgeStartBack5',
+        title: t('palette.rangeNudgeStartBack5', undefined, locale),
+        group: 'range',
+        scope: 'range',
+        shortcuts: [{ combo: 'Shift+[', display: 'Shift [' }],
+        run: () => nudgeStart(-5),
+      },
+      {
+        id: 'range.nudgeStartFwd5',
+        title: t('palette.rangeNudgeStartFwd5', undefined, locale),
+        group: 'range',
+        scope: 'range',
+        shortcuts: [{ combo: 'Shift+]', display: 'Shift ]' }],
+        run: () => nudgeStart(5),
+      },
+      {
+        id: 'range.playPause',
+        title: t('palette.rangePlayPause', undefined, locale),
+        group: 'range',
+        scope: 'range',
+        shortcuts: [{ combo: 'Space', display: 'Space' }],
+        enabled: !isTimecodeOnlyActive && playerState !== 'loading',
+        run: handleTogglePlayPause,
+      },
+      {
+        id: 'range.toggleLoop',
+        title: t('palette.rangeToggleLoop', undefined, locale),
+        group: 'range',
+        scope: 'range',
+        shortcuts: [{ combo: 'L', display: 'L' }],
+        enabled: validation.valid && !isTimecodeOnlyActive,
+        run: handleToggleLoopRange,
+      },
+    ],
+    [
+      handleSetEndHere,
+      handleSetStartHere,
+      handleToggleLoopRange,
+      handleTogglePlayPause,
+      isTimecodeOnlyActive,
+      locale,
+      nudgeStart,
+      playerControlsReady,
+      playerState,
+      validation.valid,
+    ]
+  );
+
+  useRegisterCommands('range-picker', rangeCommands, { scopeWhenStandalone: 'range' });
 
   const handleStartDownloadPipeline = async () => {
-    if (!validation.valid || startingDownload || isJobRunning) return;
+    if (!validation.valid || startingDownload) return;
     setStartingDownload(true);
     setSaveError(null);
     setGenerateError(null);
@@ -292,6 +676,7 @@ export function RangePickerView({
     try {
       const startMs = Math.round(validation.startSeconds * 1000);
       const endMs = Math.round(validation.endSeconds * 1000);
+      let updatedProject = project;
 
       if (
         project.range_start_ms !== startMs ||
@@ -303,22 +688,20 @@ export function RangePickerView({
           setSaveError(rangeRes.error);
           return;
         }
-        onProjectUpdated(rangeRes.data);
-        setSavedNotice(true);
+        updatedProject = rangeRes.data;
+        onProjectUpdated(updatedProject);
       }
 
-      if (onStartGenerate) {
-        const started = await onStartGenerate(project.id);
-        if (started) {
-          setLocalJob(started);
-        }
-      } else {
-        const res = await commands.startGenerateJob(project.id);
-        if (res.status === 'ok') {
-          setLocalJob(res.data);
-        } else {
-          setGenerateError(res.error);
-        }
+      const startedJob = onStartGenerate
+        ? await onStartGenerate(updatedProject.id)
+        : await commands.startGenerateJob(updatedProject.id).then((res) => {
+            if (res.status === 'ok') return res.data;
+            setGenerateError(res.error);
+            return null;
+          });
+
+      if (startedJob) {
+        onNavigateDownloading?.(updatedProject, startedJob);
       }
     } catch (err) {
       setGenerateError({
@@ -333,447 +716,445 @@ export function RangePickerView({
     }
   };
 
-  const handleCancelJobInternal = async (jobId: string) => {
-    if (onCancelJob) {
-      await onCancelJob(jobId);
-      return;
-    }
-    const res = await commands.cancelJob(jobId);
-    if (res.status === 'error') {
-      setGenerateError(res.error);
-    }
-  };
-
-  const handleRetryJobInternal = async (jobId: string) => {
-    setGenerateError(null);
-    if (onRetryJob) {
-      const retried = await onRetryJob(jobId);
-      if (retried) setLocalJob(retried);
-      return;
-    }
-    const res = await commands.retryJob(jobId);
-    if (res.status === 'ok') {
-      setLocalJob(res.data);
-    } else {
-      setGenerateError(res.error);
-    }
-  };
-
   const handleOpenInBrowser = async () => {
-    await commands.openVideoInBrowser(project.id, parsedStart ?? 0).catch(() => undefined);
+    await commands.openVideoInBrowser(project.id, startSeconds).catch(() => undefined);
   };
 
-  const updateTimelineFromPointer = (clientX: number) => {
-    const bar = timelineRef.current;
-    const target = draggingHandleRef.current;
-    if (!bar || !target) return;
-    const rect = bar.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    const sec = Math.round(ratio * videoDuration);
-    if (target === 'start') {
-      applyStartSeconds(sec);
-    } else {
-      applyEndSeconds(sec);
-    }
-  };
+  const estimateSeconds = estimateDownloadSeconds(
+    validation.valid ? validation.durationSeconds : 0,
+    previewConfig.download_prior_rt_factor,
+    previewConfig.download_prior_startup_seconds,
+    DEFAULT_RANGE_HANDLE_SECONDS
+  );
+  const estimateParts = formatEstimateParts(estimateSeconds, locale);
 
-  const handleTimelineMouseDown =
-    (handle: 'start' | 'end') => (e: MouseEvent<HTMLButtonElement>) => {
-      e.preventDefault();
-      draggingHandleRef.current = handle;
-      const onMove = (ev: globalThis.MouseEvent) => updateTimelineFromPointer(ev.clientX);
-      const onUp = () => {
-        draggingHandleRef.current = null;
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
-      };
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
-    };
+  // Detail window math: center around selection when auto-follow is on, clamped to [0, videoDuration]
+  const showDetailBar = videoDuration > 120;
+  const detailSpanSeconds = Math.min(videoDuration, detailWindowMinutes * 60);
+  const desiredCenter = autoFollowDetail ? (startSeconds + endSeconds) / 2 : fixedDetailCenter;
+  const detailStart = Math.max(
+    0,
+    Math.min(videoDuration - detailSpanSeconds, desiredCenter - detailSpanSeconds / 2)
+  );
+  const detailEnd = Math.min(videoDuration, detailStart + detailSpanSeconds);
 
-  const estimateSeconds = validation.valid
-    ? estimateDownloadSeconds(
-        validation.durationSeconds,
-        previewConfig.download_prior_rt_factor,
-        previewConfig.download_prior_startup_seconds
-      )
-    : estimateDownloadSeconds(
-        0,
-        previewConfig.download_prior_rt_factor,
-        previewConfig.download_prior_startup_seconds
-      );
-  const estimateText = formatDownloadEstimateSummary(estimateSeconds, locale);
-
-  const startPercent =
-    parsedStart !== null ? Math.max(0, Math.min(100, (parsedStart / videoDuration) * 100)) : 0;
-  const endPercent =
-    parsedEnd !== null
-      ? Math.max(startPercent, Math.min(100, (parsedEnd / videoDuration) * 100))
-      : 0;
+  const isMaxRangeExceeded = !validation.valid && validation.code === 'E_RANGE_TOO_LONG';
 
   return (
-    <section className="space-y-4" data-testid="range-picker-view">
-      <div className="bg-slate-900/70 border border-slate-700/70 rounded-xl p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-semibold text-white">
-              {t('range.title', undefined, locale)}
-            </h2>
-            <p className="text-xs text-slate-300 mt-0.5 break-words">
-              {project.title} · {project.channel} · {formatDurationHms(project.duration_seconds)}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            {import.meta.env.DEV && previewConfig.can_force_timecode_only && (
-              <label className="flex items-center gap-1.5 text-xs text-amber-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={forceTimecodeOnly}
-                  onChange={(e) => handleToggleForceTimecodeOnly(e.target.checked)}
-                  className="accent-amber-500"
-                />
-                <span>Force timecode-only</span>
-              </label>
-            )}
-            <button
-              type="button"
-              onClick={onBackHome}
-              className="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-medium px-3 py-1.5 rounded-lg transition"
-            >
-              {t('range.backHome', undefined, locale)}
-            </button>
-          </div>
-        </div>
+    <section
+      className="py-2 space-y-4"
+      data-testid="range-picker-view"
+      aria-label={t('range.title', undefined, locale)}
+    >
+      {/* True config/unavailable error Banner (never normal mode switches) */}
+      {fallbackInfo?.errorCode && (
+        <Banner
+          testId="preview-error-banner"
+          locale={locale}
+          error={toErrorBannerModel(
+            {
+              code: fallbackInfo.errorCode,
+              message_key:
+                fallbackInfo.errorCode === 'E_YT_UNAVAILABLE'
+                  ? 'err.E_YT_UNAVAILABLE.deleted'
+                  : 'err.E_PREVIEW_CONFIG.body',
+              message: fallbackInfo.reason,
+              detail: `reason=${fallbackInfo.reason} yt_code=${fallbackInfo.ytErrorCode ?? 'none'}`,
+              disk_bounds: null,
+            },
+            locale
+          )}
+          onOpenDiagnostics={onOpenDiagnostics}
+        />
+      )}
 
-        {/* Preview Config / Video Unavailable ErrorBanner (only for true errors, never normal mode switches) */}
-        {fallbackInfo?.errorCode && (
-          <ErrorBanner
-            testId="preview-error-banner"
-            locale={locale}
-            error={toErrorBannerModel(
-              {
-                code: fallbackInfo.errorCode,
-                message_key:
-                  fallbackInfo.errorCode === 'E_YT_UNAVAILABLE'
-                    ? 'err.E_YT_UNAVAILABLE.deleted'
-                    : 'err.E_PREVIEW_CONFIG.body',
-                message: fallbackInfo.reason,
-                detail: `reason=${fallbackInfo.reason} yt_code=${fallbackInfo.ytErrorCode ?? 'none'}`,
-                disk_bounds: null,
-              },
-              locale
-            )}
-            onOpenDiagnostics={onOpenDiagnostics}
-          />
-        )}
+      {saveError && (
+        <Banner
+          locale={locale}
+          error={toErrorBannerModel(saveError, locale)}
+          onOpenDiagnostics={onOpenDiagnostics}
+        />
+      )}
 
-        {/* Active Embed Bridge vs Timecode-Only Fallback */}
-        {!isTimecodeOnlyActive ? (
-          <div className="space-y-3">
-            <BridgePlayer
-              locale={locale}
-              ref={playerRef}
-              bridgeUrl={previewConfig.bridge_url}
-              protocolVersion={previewConfig.bridge_protocol_version}
-              readyTimeoutMs={previewConfig.ready_timeout_ms}
-              controlVideoId={previewConfig.control_video_id}
-              videoId={project.source_video_id}
-              probeDurationSeconds={project.duration_seconds}
-              initialStartSeconds={initialStart}
-              loopStartSeconds={validation.valid ? validation.startSeconds : null}
-              loopEndSeconds={validation.valid ? validation.endSeconds : null}
-              loopEnabled={loopEnabled}
-              onStateChange={setPlayerState}
-              onTimeChange={setCurrentTime}
-              onAdStateChange={setIsAdPlaying}
-              onReady={handleBridgeReady}
-              onFallback={handleBridgeFallback}
-            />
+      {generateError && (
+        <Banner
+          locale={locale}
+          error={toErrorBannerModel(generateError, locale)}
+          onOpenDiagnostics={onOpenDiagnostics}
+        />
+      )}
 
-            {isAdPlaying && (
-              <div
-                data-testid="ad-notice-banner"
-                role="status"
-                className="bg-amber-950/70 border border-amber-700/80 text-amber-200 rounded-lg px-3 py-2 text-xs"
-              >
-                {t('range.adNotice', undefined, locale)}
-              </div>
-            )}
-
-            {/* External transport bar (strictly outside the 16:9 YouTube player box) */}
-            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    playerState === 'playing'
-                      ? playerRef.current?.pause()
-                      : playerRef.current?.play()
-                  }
-                  disabled={playerState === 'loading'}
-                  className="bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-100 px-3 py-1 rounded border border-slate-600 transition"
-                >
-                  {playerState === 'playing'
-                    ? t('range.pause', undefined, locale)
-                    : t('range.play', undefined, locale)}
-                </button>
-                <button
-                  type="button"
-                  disabled={!validation.valid}
-                  onClick={handleToggleLoopRange}
-                  className={`px-3 py-1 rounded font-medium border transition ${
-                    loopEnabled
-                      ? 'bg-emerald-700 hover:bg-emerald-600 border-emerald-500 text-white'
-                      : 'bg-indigo-600 hover:bg-indigo-500 border-indigo-500 text-white disabled:opacity-50'
-                  }`}
-                >
-                  {loopEnabled
-                    ? t('range.stopLoop', undefined, locale)
-                    : t('range.playRange', undefined, locale)}
-                </button>
-              </div>
-              <div className="font-mono text-slate-300" data-testid="current-playback-time">
-                {t('range.currentTime', undefined, locale)}: {formatTimecodeInput(currentTime)}
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div
-            data-testid="timecode-only-panel"
-            className="bg-slate-950/80 border border-slate-700 rounded-xl p-4 space-y-2.5 text-xs"
-          >
-            <div className="font-semibold text-sm text-amber-200">
-              {t('range.timecodeOnlyBanner', undefined, locale)}
-            </div>
-            <p className="text-slate-300">
-              {fallbackInfo?.reason === 'ready_timeout'
-                ? t('range.timecodeOnlyTimeoutHint', undefined, locale)
-                : t('range.timecodeOnlyOwnerHint', undefined, locale)}
-            </p>
-            <div>
-              <button
-                type="button"
-                onClick={() => void handleOpenInBrowser()}
-                className="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 font-medium px-3 py-1.5 rounded-lg transition"
-              >
-                {t('range.openInBrowser', undefined, locale)}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Simple custom timeline bar (no thumbnails) */}
-        <div className="space-y-1.5 pt-1">
-          <div
-            ref={timelineRef}
-            data-testid="range-timeline-bar"
-            className="relative h-4 bg-slate-800 rounded-full border border-slate-700"
-          >
-            <div
-              className="absolute top-0 bottom-0 bg-indigo-500/50 border-x border-indigo-400"
-              style={{
-                left: `${startPercent}%`,
-                width: `${Math.max(1, endPercent - startPercent)}%`,
-              }}
-            />
-            <button
-              type="button"
-              aria-label={t('range.timelineStartAria', undefined, locale)}
-              onMouseDown={handleTimelineMouseDown('start')}
-              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-5 rounded bg-indigo-400 hover:bg-indigo-300 border border-slate-950 cursor-ew-resize"
-              style={{ left: `${startPercent}%` }}
-            />
-            <button
-              type="button"
-              aria-label={t('range.timelineEndAria', undefined, locale)}
-              onMouseDown={handleTimelineMouseDown('end')}
-              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-5 rounded bg-emerald-400 hover:bg-emerald-300 border border-slate-950 cursor-ew-resize"
-              style={{ left: `${endPercent}%` }}
-            />
-          </div>
-          <div className="flex justify-between text-[11px] font-mono text-slate-400">
-            <span>00:00:00</span>
-            <span>{formatTimecodeInput(videoDuration)}</span>
-          </div>
-        </div>
-
-        {/* Start & End Timecode Controls + Nudges */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3.5 space-y-2.5">
-            <label htmlFor="range-start-input" className="block text-xs font-medium text-slate-300">
-              {t('range.startLabel', undefined, locale)}
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="range-start-input"
-                type="text"
-                value={startInput}
-                onChange={(e) => {
-                  setStartInput(e.target.value);
-                  setSavedNotice(false);
-                }}
-                className="flex-1 bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-sm font-mono text-white outline-none focus:border-indigo-500"
+      {/* Two columns: Player + dual range bars left, 300 px control panel right */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-6 items-start">
+        <div className="min-w-0 space-y-4">
+          {!isTimecodeOnlyActive ? (
+            <div className="space-y-3">
+              <BridgePlayer
+                key={`${project.id}-${bridgeRetryNonce}`}
+                locale={locale}
+                ref={playerRef}
+                bridgeUrl={previewConfig.bridge_url}
+                protocolVersion={previewConfig.bridge_protocol_version}
+                readyTimeoutMs={previewConfig.ready_timeout_ms}
+                controlVideoId={previewConfig.control_video_id}
+                videoId={project.source_video_id}
+                probeDurationSeconds={project.duration_seconds}
+                initialStartSeconds={initialStart}
+                loopStartSeconds={validation.valid ? validation.startSeconds : null}
+                loopEndSeconds={validation.valid ? validation.endSeconds : null}
+                loopEnabled={loopEnabled}
+                onStateChange={setPlayerState}
+                onTimeChange={setCurrentTime}
+                onAdStateChange={setIsAdPlaying}
+                onReady={handleBridgeReady}
+                onFallback={handleBridgeFallback}
               />
-              <button
-                type="button"
-                disabled={!playerControlsReady}
-                onClick={handleSetStartHere}
-                className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-medium px-3 py-1.5 rounded transition"
-              >
-                {t('range.setStartHere', undefined, locale)}
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-1.5 text-xs">
-              {[-5, -1, 1, 5].map((d) => (
-                <button
-                  key={`start-${d}`}
-                  type="button"
-                  aria-label={`Mulai ${d > 0 ? `+${d}` : d} detik`}
-                  onClick={() => nudgeStart(d)}
-                  className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 px-2.5 py-1 rounded font-mono"
-                >
-                  {d > 0 ? `+${d}s` : `${d}s`}
-                </button>
-              ))}
-            </div>
-          </div>
 
-          <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3.5 space-y-2.5">
-            <label htmlFor="range-end-input" className="block text-xs font-medium text-slate-300">
-              {t('range.endLabel', undefined, locale)}
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="range-end-input"
-                type="text"
-                value={endInput}
-                onChange={(e) => {
-                  setEndInput(e.target.value);
-                  setSavedNotice(false);
-                }}
-                className="flex-1 bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-sm font-mono text-white outline-none focus:border-indigo-500"
-              />
-              <button
-                type="button"
-                disabled={!playerControlsReady}
-                onClick={handleSetEndHere}
-                className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-medium px-3 py-1.5 rounded transition"
-              >
-                {t('range.setEndHere', undefined, locale)}
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-1.5 text-xs">
-              {[-5, -1, 1, 5].map((d) => (
-                <button
-                  key={`end-${d}`}
-                  type="button"
-                  aria-label={`Akhir ${d > 0 ? `+${d}` : d} detik`}
-                  onClick={() => nudgeEnd(d)}
-                  className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 px-2.5 py-1 rounded font-mono"
+              {isAdPlaying && (
+                <div
+                  data-testid="ad-notice-banner"
+                  role="status"
+                  className="flex items-center gap-2 rounded-kw-md bg-kw-warning-weak border border-kw-warning/40 px-3 py-2 text-[12px] text-kw-warning"
                 >
-                  {d > 0 ? `+${d}s` : `${d}s`}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
+                  <Info size={14} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{t('range.adNotice', undefined, locale)}</span>
+                </div>
+              )}
 
-        {/* Duration Summary, Live Download ETA & Validation Errors */}
-        <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-3.5 space-y-2 text-xs">
-          {validation.valid ? (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-slate-200">
-                {t('range.clipDurationLabel', undefined, locale)}:{' '}
-                <strong className="font-mono text-white">
-                  {t(
-                    'range.clipDurationSummary',
-                    {
-                      hms: formatDurationHms(validation.durationSeconds),
-                      seconds: validation.durationSeconds,
-                    },
-                    locale
-                  )}
-                </strong>
-              </span>
-              <span data-testid="download-estimate-text" className="text-cyan-300 font-medium">
-                {estimateText}
-              </span>
+              {/* Minimal external transport strip outside the 16:9 frame */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="28"
+                    disabled={playerState === 'loading'}
+                    leftIcon={
+                      playerState === 'playing' ? (
+                        <Pause size={13} strokeWidth={1.5} />
+                      ) : (
+                        <Play size={13} strokeWidth={1.5} />
+                      )
+                    }
+                    onClick={handleTogglePlayPause}
+                  >
+                    {playerState === 'playing'
+                      ? t('range.pause', undefined, locale)
+                      : t('range.play', undefined, locale)}
+                  </Button>
+                  <Button
+                    variant={loopEnabled ? 'primary' : 'secondary'}
+                    size="28"
+                    disabled={!validation.valid}
+                    leftIcon={<Repeat size={13} strokeWidth={1.5} />}
+                    onClick={handleToggleLoopRange}
+                  >
+                    {loopEnabled
+                      ? t('range.stopLoop', undefined, locale)
+                      : t('range.playRange', undefined, locale)}
+                  </Button>
+                </div>
+                <span
+                  data-testid="current-playback-time"
+                  className="text-[12px] font-mono kw-tnum text-kw-text-muted"
+                >
+                  {formatTimecodeInput(currentTime)}
+                </span>
+              </div>
             </div>
           ) : (
-            <div
-              data-testid="range-validation-error"
-              role="alert"
-              className="text-rose-300 font-medium"
+            <Panel
+              data-testid="timecode-only-panel"
+              tone="surface"
+              padding="lg"
+              className="aspect-video flex flex-col items-start justify-center gap-3"
             >
-              [{validation.code}]{' '}
-              {t(
-                validation.reasonKey,
-                {
-                  duration: formatTimecodeInput(videoDuration),
-                  maxSeconds: previewConfig.max_range_seconds,
-                  maxMinutes: Math.round(previewConfig.max_range_seconds / 60),
-                },
-                locale
-              )}
+              <div className="inline-flex items-center gap-2 text-kw-info text-[13px] font-medium">
+                <Info size={16} strokeWidth={1.5} aria-hidden="true" />
+                <span>{t('range.timecodeOnlyBanner', undefined, locale)}</span>
+              </div>
+              <p className="text-[13px] leading-5 text-kw-text-muted max-w-md">
+                {isOwnerRestricted
+                  ? t('range.timecodeOnlyOwnerHint', undefined, locale)
+                  : fallbackInfo?.reason === 'ready_timeout'
+                    ? t('range.timecodeOnlyTimeoutHint', undefined, locale)
+                    : t('range.timecodeOnlyLoadErrorHint', undefined, locale)}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {canRetryPreview && (
+                  <Button
+                    variant="primary"
+                    size="32"
+                    leftIcon={<RotateCcw size={14} strokeWidth={1.5} />}
+                    onClick={handleRetryPreview}
+                  >
+                    {t('range.retryPreview', undefined, locale)}
+                  </Button>
+                )}
+                <Button
+                  variant="secondary"
+                  size="32"
+                  leftIcon={<ExternalLink size={14} strokeWidth={1.5} />}
+                  onClick={() => void handleOpenInBrowser()}
+                >
+                  {t('range.openInBrowser', undefined, locale)}
+                </Button>
+              </div>
+            </Panel>
+          )}
+
+          {/* Overview whole-video range bar */}
+          <RangeBar
+            testId="range-timeline-bar"
+            ariaLabel={t('range.timelineOverviewAria', undefined, locale)}
+            startAriaLabel={t('range.timelineStartAria', undefined, locale)}
+            endAriaLabel={t('range.timelineEndAria', undefined, locale)}
+            windowStart={0}
+            windowEnd={videoDuration}
+            videoDuration={videoDuration}
+            rangeStart={startSeconds}
+            rangeEnd={endSeconds}
+            playhead={currentTime}
+            showPlayhead={!isTimecodeOnlyActive}
+            onChangeStart={applyStartSeconds}
+            onChangeEnd={applyEndSeconds}
+            onSeek={handleSeekOverview}
+          />
+
+          {/* Zoomed detail bar (auto-shown for multi-minute / multi-hour VODs) */}
+          {showDetailBar && (
+            <div data-testid="range-detail-section" className="space-y-2 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[12px] font-medium text-kw-text-muted">
+                    {t('range.timelineDetailLabel', undefined, locale)}
+                  </span>
+                  <SegmentedControl
+                    ariaLabel={t('range.timelineDetailWindowAria', undefined, locale)}
+                    value={String(detailWindowMinutes)}
+                    onChange={(nextVal) => setDetailWindowMinutes(Number(nextVal))}
+                    items={DETAIL_WINDOW_PRESETS_MIN.filter(
+                      (m) => m * 60 <= Math.max(300, videoDuration)
+                    ).map((m) => ({
+                      id: String(m),
+                      label: t('range.timelineWindowPreset', { minutes: m }, locale),
+                    }))}
+                  />
+                </div>
+                <Switch
+                  checked={autoFollowDetail}
+                  onCheckedChange={(checked) => {
+                    setAutoFollowDetail(checked);
+                    if (!checked) {
+                      setFixedDetailCenter((startSeconds + endSeconds) / 2);
+                    }
+                  }}
+                  label={t('range.timelineAutoFollow', undefined, locale)}
+                />
+              </div>
+
+              <RangeBar
+                testId="range-detail-bar"
+                ariaLabel={t('range.timelineDetailLabel', undefined, locale)}
+                startAriaLabel={t('range.detailStartAria', undefined, locale)}
+                endAriaLabel={t('range.detailEndAria', undefined, locale)}
+                windowStart={detailStart}
+                windowEnd={detailEnd}
+                videoDuration={videoDuration}
+                rangeStart={startSeconds}
+                rangeEnd={endSeconds}
+                playhead={currentTime}
+                showPlayhead={!isTimecodeOnlyActive}
+                onChangeStart={applyStartSeconds}
+                onChangeEnd={applyEndSeconds}
+                onSeek={handleSeekOverview}
+                heightClass="h-10"
+              />
+            </div>
+          )}
+
+          {/* Dev-only force timecode-only toggle */}
+          {import.meta.env.DEV && previewConfig.can_force_timecode_only && (
+            <div className="pt-1">
+              <Switch
+                checked={forceTimecodeOnly}
+                onCheckedChange={handleToggleForceTimecodeOnly}
+                label="Force timecode-only (DEV)"
+              />
             </div>
           )}
         </div>
 
-        {saveError && (
-          <ErrorBanner
-            locale={locale}
-            error={toErrorBannerModel(saveError, locale)}
-            onOpenDiagnostics={onOpenDiagnostics}
-          />
-        )}
+        {/* Right inspector panel (300 px) matching Pilih rentang@2x.png */}
+        <aside className="flex flex-col gap-5">
+          <Panel padding="md" className="space-y-4">
+            <div className="space-y-2">
+              <TimecodeInput
+                id="range-start-input"
+                data-testid="range-start-input"
+                label={t('range.startLabel', undefined, locale)}
+                valueSeconds={startSeconds}
+                minSeconds={0}
+                maxSeconds={videoDuration}
+                onChangeSeconds={handleStartInputCommit}
+                locale={locale}
+              />
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="secondary"
+                  size="28"
+                  aria-label={t('range.nudgeStartAria', { delta: '-1' }, locale)}
+                  onClick={() => nudgeStart(-1)}
+                >
+                  {t('range.nudgeMinus1', undefined, locale)}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="28"
+                  aria-label={t('range.nudgeStartAria', { delta: '+1' }, locale)}
+                  onClick={() => nudgeStart(1)}
+                >
+                  {t('range.nudgePlus1', undefined, locale)}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="28"
+                  data-testid="range-set-start-btn"
+                  disabled={!playerControlsReady}
+                  onClick={handleSetStartHere}
+                  className="ml-auto"
+                >
+                  {t('range.setHereShort', undefined, locale)}
+                </Button>
+              </div>
+            </div>
 
-        {savedNotice && (
-          <div
-            data-testid="range-saved-notice"
-            className="bg-emerald-950/60 border border-emerald-700 text-emerald-200 rounded-lg px-3 py-2 text-xs"
-          >
-            {t('range.savedStatus', undefined, locale)}
-          </div>
-        )}
+            <div className="space-y-2">
+              <TimecodeInput
+                id="range-end-input"
+                data-testid="range-end-input"
+                label={t('range.endLabel', undefined, locale)}
+                valueSeconds={endSeconds}
+                minSeconds={0}
+                maxSeconds={videoDuration}
+                onChangeSeconds={handleEndInputCommit}
+                locale={locale}
+              />
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="secondary"
+                  size="28"
+                  aria-label={t('range.nudgeEndAria', { delta: '-1' }, locale)}
+                  onClick={() => nudgeEnd(-1)}
+                >
+                  {t('range.nudgeMinus1', undefined, locale)}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="28"
+                  aria-label={t('range.nudgeEndAria', { delta: '+1' }, locale)}
+                  onClick={() => nudgeEnd(1)}
+                >
+                  {t('range.nudgePlus1', undefined, locale)}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="28"
+                  data-testid="range-set-end-btn"
+                  disabled={!playerControlsReady}
+                  onClick={handleSetEndHere}
+                  className="ml-auto"
+                >
+                  {t('range.setHereShort', undefined, locale)}
+                </Button>
+              </div>
+            </div>
 
-        {/* Footer Actions */}
-        <div className="flex flex-wrap items-center gap-3 pt-1">
-          <button
-            type="button"
-            disabled={!validation.valid || saving || isJobRunning}
-            onClick={() => void handleSaveRange()}
-            className="bg-slate-800 hover:bg-slate-700 border border-slate-600 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold px-4 py-2 rounded-lg transition"
-          >
-            {t('range.saveRange', undefined, locale)}
-          </button>
+            <div className="border-t border-kw-border-subtle pt-3 space-y-2 text-[12px] leading-5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-kw-text-muted">
+                  {t('range.clipDurationLabel', undefined, locale)}
+                </span>
+                <span
+                  data-testid="range-duration-value"
+                  className="font-mono kw-tnum text-kw-text font-medium"
+                >
+                  {validation.valid
+                    ? formatCompactMmSs(validation.durationSeconds)
+                    : formatCompactMmSs(Math.max(0, endSeconds - startSeconds))}
+                </span>
+              </div>
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-kw-text-muted shrink-0">
+                  {t('range.downloadEstimateLabel', undefined, locale)}
+                </span>
+                <div
+                  data-testid="download-estimate-text"
+                  className="font-mono kw-tnum text-right flex flex-col items-end leading-4 gap-0.5"
+                >
+                  {validation.valid ? (
+                    <>
+                      <span className="text-kw-text whitespace-nowrap">{estimateParts.point}</span>
+                      <span className="text-[11px] text-kw-text-muted whitespace-nowrap">
+                        {estimateParts.range}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-kw-text-muted">—</span>
+                  )}
+                </div>
+              </div>
+            </div>
 
-          <button
-            type="button"
+            {!validation.valid && (
+              <div
+                data-testid="range-validation-error"
+                role="status"
+                className={
+                  isMaxRangeExceeded
+                    ? 'rounded-kw-md bg-kw-warning-weak border border-kw-warning/40 px-3 py-2 text-[12px] leading-4 text-kw-warning'
+                    : 'rounded-kw-md bg-kw-danger-weak border border-kw-danger/40 px-3 py-2 text-[12px] leading-4 text-kw-danger'
+                }
+              >
+                {isMaxRangeExceeded
+                  ? t(
+                      'range.maxRangeDisabledHint',
+                      {
+                        maxSeconds: previewConfig.max_range_seconds,
+                        maxMinutes: Math.round(previewConfig.max_range_seconds / 60),
+                      },
+                      locale
+                    )
+                  : t(
+                      validation.reasonKey,
+                      {
+                        duration: formatDurationHms(videoDuration),
+                        maxSeconds: previewConfig.max_range_seconds,
+                        maxMinutes: Math.round(previewConfig.max_range_seconds / 60),
+                      },
+                      locale
+                    )}
+              </div>
+            )}
+
+            <Button variant="secondary" size="28" onClick={onBackHome} className="w-full">
+              {t('range.backHome', undefined, locale)}
+            </Button>
+          </Panel>
+
+          <Button
+            variant="primary"
+            size="40"
             data-testid="next-download-button"
-            disabled={!validation.valid || saving || startingDownload || isJobRunning}
+            loading={startingDownload}
+            disabled={!validation.valid || startingDownload}
             onClick={() => void handleStartDownloadPipeline()}
-            className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold px-4 py-2 rounded-lg transition"
+            className="w-full"
           >
-            {startingDownload || isJobRunning
+            {startingDownload
               ? t('range.generating', undefined, locale)
               : t('range.nextDownload', undefined, locale)}
-          </button>
-        </div>
-
-        {(activeDisplayedJob || generateError || busyJobError) && (
-          <OperationPanel
-            locale={locale}
-            job={activeDisplayedJob}
-            liveEvent={projectJobEvent}
-            busyError={generateError ?? busyJobError}
-            onCancelJob={handleCancelJobInternal}
-            onRetryJob={handleRetryJobInternal}
-            onNavigateRepair={onOpenComponents}
-            onNavigateDiagnostics={onOpenDiagnostics}
-            onOpenEditor={onOpenEditor}
-          />
-        )}
+          </Button>
+        </aside>
       </div>
     </section>
   );
