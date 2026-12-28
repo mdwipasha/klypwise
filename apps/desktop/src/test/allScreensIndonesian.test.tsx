@@ -66,6 +66,7 @@ vi.mock('../ipc/bindings', async () => {
       getAboutInfo: vi.fn(),
       openBetaGuide: vi.fn(),
       fetchComponentsManifest: vi.fn(),
+      listProjectsLibrary: vi.fn().mockResolvedValue({ status: 'ok', data: [] }),
       listRecentProjects: vi.fn().mockResolvedValue({ status: 'ok', data: [] }),
       listJobs: vi.fn().mockResolvedValue({ status: 'ok', data: [] }),
       listErrorEvents: vi.fn().mockResolvedValue({ status: 'ok', data: [] }),

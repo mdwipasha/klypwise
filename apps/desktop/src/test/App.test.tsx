@@ -41,6 +41,7 @@ vi.mock('../ipc/bindings', async () => {
       getAboutInfo: vi.fn(),
       openBetaGuide: vi.fn(),
       fetchComponentsManifest: vi.fn(),
+      listProjectsLibrary: vi.fn().mockResolvedValue({ status: 'ok', data: [] }),
       listRecentProjects: vi.fn().mockResolvedValue({ status: 'ok', data: [] }),
       listJobs: vi.fn().mockResolvedValue({ status: 'ok', data: [] }),
       getProject: vi.fn(),
@@ -298,28 +299,31 @@ describe('App startup DataRoot recovery', () => {
       status: 'ok',
       data: null as never,
     });
+    const editedProject = {
+      id: 'proj-edited-1',
+      title: 'Siap Diedit Dari Beranda',
+      channel: 'Ch',
+      source_provider: 'youtube',
+      source_video_id: 'aqz-KE-bpKQ',
+      source_url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ',
+      duration_seconds: 120,
+      live_status: 'not_live',
+      preview_mode: 'timecode_only',
+      suggested_start_seconds: null,
+      range_start_ms: 10_000,
+      range_end_ms: 40_000,
+      status: 'edited',
+      composition_hash: 'abc123',
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+    };
+    vi.mocked(commands.listProjectsLibrary).mockResolvedValue({
+      status: 'ok',
+      data: [{ project: editedProject, thumbnail_rel_path: null, download_bytes: 0 }],
+    });
     vi.mocked(commands.listRecentProjects).mockResolvedValue({
       status: 'ok',
-      data: [
-        {
-          id: 'proj-edited-1',
-          title: 'Siap Diedit Dari Beranda',
-          channel: 'Ch',
-          source_provider: 'youtube',
-          source_video_id: 'aqz-KE-bpKQ',
-          source_url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ',
-          duration_seconds: 120,
-          live_status: 'not_live',
-          preview_mode: 'timecode_only',
-          suggested_start_seconds: null,
-          range_start_ms: 10_000,
-          range_end_ms: 40_000,
-          status: 'edited',
-          composition_hash: 'abc123',
-          created_at: 1_700_000_000,
-          updated_at: 1_700_000_000,
-        },
-      ],
+      data: [editedProject],
     });
     vi.mocked(commands.getProjectMedia).mockResolvedValue({
       status: 'ok',
