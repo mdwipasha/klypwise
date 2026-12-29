@@ -599,7 +599,12 @@
       "nudgeOutMinusSec": "Out −1s",
       "nudgeOutMinusFrame": "Out −1f",
       "nudgeOutPlusFrame": "Out +1f",
-      "nudgeOutPlusSec": "Out +1s"
+      "nudgeOutPlusSec": "Out +1s",
+      "zoomInAria": "Zoom in timeline",
+      "zoomOutAria": "Zoom out timeline",
+      "fitSelection": "Fit selection",
+      "resizeAria": "Resize timeline height",
+      "zoomLabel": "{zoom}×"
     },
     "filmstrip": {
       "generating": "Generating filmstrip ({percent}%) · {eta}",
@@ -622,7 +627,27 @@
     },
     "tabs": {
       "frame": "Frame & Crop",
-      "captions": "Captions"
+      "frameShort": "Frame",
+      "captions": "Captions",
+      "template": "Template",
+      "audio": "Audio",
+      "soonBadge": "Soon"
+    },
+    "layout": {
+      "title": "Layout",
+      "fill": "Fill",
+      "split": "Split",
+      "blurFit": "Blur-fit",
+      "inspectorToggle": "Inspector",
+      "closeInspector": "Close inspector"
+    },
+    "exportChecklist": {
+      "title": "Campaign rules",
+      "noTemplate": "Campaign rules: no template selected",
+      "durationRow": "Duration {duration}",
+      "resolutionRow": "Resolution {width}×{height} · {fps} fps",
+      "sizeRow": "Estimated size {size}",
+      "viewInClips": "View in Clips"
     },
     "captions": {
       "title": "Auto Captions",
@@ -786,7 +811,14 @@
     "shortcutSetIn": "Set In at playhead",
     "shortcutSetOut": "Set Out at playhead",
     "shortcutJumpIn": "Jump to In",
-    "shortcutJumpOut": "Jump to Out"
+    "shortcutJumpOut": "Jump to Out",
+    "shortcutLoop": "Loop selection",
+    "shortcutGenerateCaptions": "Generate captions",
+    "shortcutToggleCaptions": "Show / hide captions",
+    "shortcutExport": "Export clip",
+    "shortcutTimelineZoomIn": "Zoom in timeline",
+    "shortcutTimelineZoomOut": "Zoom out timeline",
+    "shortcutTimelineFit": "Fit selection in timeline"
   },
   "clips": {
     "title": "Clips",

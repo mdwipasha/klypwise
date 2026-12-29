@@ -613,9 +613,11 @@ describe('All top-level screens render Indonesian by default with zero English l
         onProjectUpdated={vi.fn()}
       />
     );
-    await waitFor(() =>
-      expect(screen.getByTestId('tab-frame')).toHaveTextContent('Bingkai & Crop')
-    );
+    await waitFor(() => {
+      const tabFrame = screen.getByTestId('tab-frame');
+      expect(tabFrame).toHaveTextContent('Bingkai');
+      expect(tabFrame).toHaveAttribute('aria-label', 'Bingkai & Crop');
+    });
     assertNoEnglishUiText(editor.container, 'EditorView (Frame tab)');
 
     await user.click(screen.getByTestId('tab-captions'));

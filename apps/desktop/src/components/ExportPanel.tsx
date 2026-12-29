@@ -1,9 +1,10 @@
 import { SupportedLocale, t } from '@klypwise/i18n';
+import { Check, Film, FolderOpen, Info, Play } from 'lucide-react';
 import { useState } from 'react';
 import { AppCommandError, JobEventPayload, JobRecord } from '../ipc/bindings';
+import { Banner, Button, Chip, Dialog, ErrorBannerAction, Panel, toErrorBannerModel } from '../ui';
 import { formatEtaDisplay, formatRateDisplay, formatShortDurationUnit } from '../utils/etaFormat';
 import { formatBytesHuman, formatDurationHms } from '../utils/format';
-import { ErrorBanner, ErrorBannerAction, toErrorBannerModel } from './ErrorBanner';
 
 /** Export job states parsed from the live event or persisted job record. */
 export type ExportPanelMode =
@@ -23,12 +24,14 @@ export interface ExportPanelProps {
   estimatedSizeBytes?: number;
   estimatedTimeSeconds?: number;
   encoderLabel?: string;
+  clipDurationMs?: number;
   onStartExport: () => Promise<void>;
   onCancelExport: (jobId: string) => Promise<void>;
   onRetryExport: (jobId: string) => Promise<void>;
   onOpenFolder: (folderPath: string) => Promise<void>;
   onPlayFile: (filePath: string) => Promise<void>;
   onExportAgain: () => void;
+  onViewInClips?: () => void;
   onDismiss: () => void;
   onOpenDiagnostics: () => void;
   busyError?: AppCommandError | null;
@@ -88,12 +91,14 @@ export function ExportPanel({
   estimatedSizeBytes,
   estimatedTimeSeconds,
   encoderLabel,
+  clipDurationMs,
   onStartExport,
   onCancelExport,
   onRetryExport,
   onOpenFolder,
   onPlayFile,
   onExportAgain,
+  onViewInClips,
   onDismiss,
   onOpenDiagnostics,
   busyError,
@@ -114,11 +119,11 @@ export function ExportPanel({
   const renderHistorySection = () => {
     if (exportHistory.length === 0) return null;
     return (
-      <details data-testid="export-history-details" className="text-slate-400 pt-1">
-        <summary className="cursor-pointer hover:text-slate-200 text-xs">
+      <details data-testid="export-history-details" className="text-kw-text-muted pt-1">
+        <summary className="cursor-pointer hover:text-kw-text text-[12px] font-medium">
           {t('editor.export.historyTitle', undefined, locale)} ({exportHistory.length})
         </summary>
-        <ul className="mt-2 space-y-1.5 text-[11px] font-mono text-slate-300">
+        <ul className="mt-2 space-y-1.5 text-[11px] font-mono kw-tnum text-kw-text">
           {exportHistory.map((histJob) => {
             let histDetail: Record<string, string> = {};
             if (histJob.progress_json) {
@@ -144,56 +149,56 @@ export function ExportPanel({
                 );
             const statusKey = HISTORY_STATUS_KEY[histJob.status] ?? 'editor.export.statusFailed';
             const dirPath = histPath ? histPath.replace(/[\\/][^\\/]+$/, '') : '';
+            const statusTone =
+              histJob.status === 'succeeded'
+                ? 'accent'
+                : histJob.status === 'failed'
+                  ? 'danger'
+                  : 'neutral';
             return (
               <li
                 key={histJob.id}
                 data-testid={`export-history-item-${histJob.id.slice(0, 8)}`}
-                className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/60 border border-slate-800 rounded px-2.5 py-1.5"
+                className="flex flex-wrap items-center justify-between gap-2 bg-kw-surface border border-kw-border-subtle rounded-kw-md px-3 py-2"
               >
                 <div className="min-w-0 space-y-0.5">
-                  <div>
-                    {t(
-                      'editor.export.historyItem',
-                      {
-                        date: histDate,
-                        dimensions: histDimensions,
-                        size: histSize > 0 ? formatBytesHuman(histSize) : '—',
-                        encoder: histEncoder,
-                      },
-                      locale
-                    )}{' '}
-                    <span
-                      className={
-                        histJob.status === 'succeeded'
-                          ? 'text-emerald-400'
-                          : histJob.status === 'failed'
-                            ? 'text-rose-400'
-                            : 'text-slate-400'
-                      }
-                    >
-                      · {t(statusKey, undefined, locale)}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>
+                      {t(
+                        'editor.export.historyItem',
+                        {
+                          date: histDate,
+                          dimensions: histDimensions,
+                          size: histSize > 0 ? formatBytesHuman(histSize) : '—',
+                          encoder: histEncoder,
+                        },
+                        locale
+                      )}
                     </span>
+                    <Chip tone={statusTone}>{t(statusKey, undefined, locale)}</Chip>
                   </div>
                   {histPath && (
-                    <div className="text-[10px] text-slate-400 truncate max-w-md">{histPath}</div>
+                    <div className="text-[10px] text-kw-text-muted truncate max-w-md">
+                      {histPath}
+                    </div>
                   )}
                 </div>
                 {histJob.status === 'succeeded' && histPath && (
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="28"
                       onClick={() => void onOpenFolder(dirPath)}
-                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-sans"
                     >
                       {t('editor.export.openFolderButton', undefined, locale)}
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="28"
                       onClick={() => void onPlayFile(histPath)}
-                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-sans"
                     >
                       {t('editor.export.playButton', undefined, locale)}
-                    </button>
+                    </Button>
                   </div>
                 )}
               </li>
@@ -204,22 +209,16 @@ export function ExportPanel({
     );
   };
 
-  /* ------------------------------------------------------------------ */
-  /*  History-only mode when no active/recent modal panel is open         */
-  /* ------------------------------------------------------------------ */
   if (mode === null) {
     return (
-      <section
-        data-testid="export-history-panel"
-        className="bg-slate-950/70 border border-slate-800 rounded-xl px-4 py-2.5 text-xs"
-      >
+      <Panel data-testid="export-history-panel" padding="sm" className="text-[12px]">
         {renderHistorySection()}
-      </section>
+      </Panel>
     );
   }
 
   /* ------------------------------------------------------------------ */
-  /*  Confirmation dialog                                                */
+  /*  Confirmation dialog (matching Periksa dan ekspor.png layout)       */
   /* ------------------------------------------------------------------ */
   if (mode === 'confirm') {
     const estSizeLabel =
@@ -234,79 +233,108 @@ export function ExportPanel({
       encoderLabel && encoderLabel.trim().length > 0
         ? encoderLabel
         : t('editor.export.confirmEncoderAuto', { chain: 'NVENC → QSV → AMF → MF' }, locale);
+    const durLabel =
+      typeof clipDurationMs === 'number' && clipDurationMs > 0
+        ? formatDurationHms(clipDurationMs / 1000)
+        : '—';
 
     return (
-      <section
+      <Dialog
+        open={true}
+        onClose={onDismiss}
+        locale={locale}
+        maxWidthClass="max-w-xl"
         data-testid="export-confirm-panel"
-        role="dialog"
-        aria-labelledby="export-confirm-title"
-        className="bg-slate-950/90 border border-indigo-700/70 rounded-xl p-4 space-y-3 text-xs"
+        title={t('editor.export.confirmTitle', undefined, locale)}
+        description={t('editor.export.confirmFreeNote', undefined, locale)}
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              size="32"
+              data-testid="btn-cancel-export-confirm"
+              onClick={onDismiss}
+            >
+              {t('editor.export.confirmCancelButton', undefined, locale)}
+            </Button>
+            <Button
+              variant="primary"
+              size="32"
+              loading={submittingStart}
+              data-testid="btn-start-export"
+              onClick={async () => {
+                setSubmittingStart(true);
+                try {
+                  await onStartExport();
+                } finally {
+                  setSubmittingStart(false);
+                }
+              }}
+            >
+              {t('editor.export.confirmStartButton', undefined, locale)}
+            </Button>
+          </>
+        }
       >
-        <h3 id="export-confirm-title" className="text-sm font-semibold text-white">
-          {t('editor.export.confirmTitle', undefined, locale)}
-        </h3>
+        <div className="space-y-3 text-[12px]">
+          <Panel padding="none" className="divide-y divide-kw-border-subtle">
+            <div className="flex items-center justify-between px-3 py-2 text-kw-text">
+              <span className="inline-flex items-center gap-2">
+                <Check size={14} strokeWidth={1.75} className="text-kw-accent" aria-hidden="true" />
+                <span>{t('editor.exportChecklist.durationRow', { duration: durLabel }, locale)}</span>
+              </span>
+              <span className="font-mono kw-tnum text-kw-text-muted">{'1080×1920'}</span>
+            </div>
+            <div
+              data-testid="export-confirm-estimated-size"
+              className="flex items-center justify-between px-3 py-2 text-kw-text"
+            >
+              <span>{t('editor.export.confirmEstimatedSize', { size: estSizeLabel }, locale)}</span>
+              <span data-testid="export-confirm-estimated-time" className="font-mono kw-tnum text-kw-text-muted">
+                {t('editor.export.confirmEstimatedTime', { time: estTimeLabel }, locale)}
+              </span>
+            </div>
+            <div
+              data-testid="export-confirm-encoder"
+              className="flex items-center justify-between px-3 py-2 text-kw-text-muted"
+            >
+              <span>{t('editor.export.confirmEncoder', { encoder: resolvedEncoderLabel }, locale)}</span>
+            </div>
+            <div
+              data-testid="export-confirm-output-dir"
+              className="px-3 py-2 text-kw-text-muted"
+            >
+              {t('editor.export.confirmOutputDir', undefined, locale)}{' '}
+              <span className="font-mono kw-tnum text-kw-text break-all">{outputDir}</span>
+            </div>
+            <div
+              data-testid="export-checklist-placeholder"
+              className="flex items-center gap-2 px-3 py-2 text-kw-text-muted"
+            >
+              <Info size={14} strokeWidth={1.5} className="text-kw-info shrink-0" aria-hidden="true" />
+              <span>{t('editor.exportChecklist.noTemplate', undefined, locale)}</span>
+            </div>
+          </Panel>
 
-        <div className="space-y-1 text-slate-300">
-          <div data-testid="export-confirm-output-dir">
-            {t('editor.export.confirmOutputDir', undefined, locale)}{' '}
-            <span className="font-mono text-slate-100 break-all">{outputDir}</span>
-          </div>
-          <div data-testid="export-confirm-estimated-size">
-            {t('editor.export.confirmEstimatedSize', { size: estSizeLabel }, locale)}
-          </div>
-          <div data-testid="export-confirm-estimated-time">
-            {t('editor.export.confirmEstimatedTime', { time: estTimeLabel }, locale)}
-          </div>
-          <div data-testid="export-confirm-encoder">
-            {t('editor.export.confirmEncoder', { encoder: resolvedEncoderLabel }, locale)}
-          </div>
-        </div>
-
-        <div
-          data-testid="export-free-note"
-          className="bg-emerald-950/40 border border-emerald-800/70 text-emerald-200 rounded-lg px-3 py-2"
-        >
-          {t('editor.export.confirmFreeNote', undefined, locale)}
-        </div>
-
-        {busyError && (
-          <ErrorBanner
-            testId="export-busy-banner"
-            locale={locale}
-            error={toErrorBannerModel(busyError, locale)}
-            onOpenDiagnostics={onOpenDiagnostics}
-          />
-        )}
-
-        <div className="flex flex-wrap gap-2 pt-1">
-          <button
-            type="button"
-            data-testid="btn-start-export"
-            disabled={submittingStart}
-            onClick={async () => {
-              setSubmittingStart(true);
-              try {
-                await onStartExport();
-              } finally {
-                setSubmittingStart(false);
-              }
-            }}
-            className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-4 py-2 rounded-lg transition disabled:opacity-50"
+          <div
+            data-testid="export-free-note"
+            className="text-[11px] text-kw-accent"
           >
-            {t('editor.export.confirmStartButton', undefined, locale)}
-          </button>
-          <button
-            type="button"
-            data-testid="btn-cancel-export-confirm"
-            onClick={onDismiss}
-            className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs px-4 py-2 rounded-lg transition"
-          >
-            {t('editor.export.confirmCancelButton', undefined, locale)}
-          </button>
-        </div>
+            {t('editor.export.confirmFreeNote', undefined, locale)}
+          </div>
 
-        {renderHistorySection()}
-      </section>
+          {busyError && (
+            <Banner
+              testId="export-busy-banner"
+              locale={locale}
+              error={toErrorBannerModel(busyError, locale)}
+              onOpenDiagnostics={onOpenDiagnostics}
+            />
+          )}
+
+          {renderHistorySection()}
+        </div>
+      </Dialog>
     );
   }
 
@@ -350,7 +378,6 @@ export function ExportPanel({
     }
   };
 
-  // Success detail fields
   const outputPath = detail.outputPath ?? '';
   const fileSizeBytes = Number(detail.fileSizeBytes ?? '0');
   const durationMs = Number(detail.durationMs ?? '0');
@@ -362,7 +389,6 @@ export function ExportPanel({
   const renderSpeed = detail.renderXRealtime ?? '';
   const fallbackNotice = detail.fallbackNotice ?? '';
 
-  // Failure actions
   const failureActions: ErrorBannerAction[] = [];
   if (isFailed && job) {
     const actionKeys = event?.error?.actionKeys ?? ['retry'];
@@ -390,29 +416,29 @@ export function ExportPanel({
   }
 
   return (
-    <section
-      data-testid="export-panel"
-      className="bg-slate-950/80 border border-slate-700/80 rounded-xl p-4 space-y-3 text-xs"
-    >
-      {/* Stage list (✓ / ● / ○) */}
+    <Panel data-testid="export-panel" padding="md" className="space-y-3 text-[12px]">
       {(isRunning || isSucceeded) && (
-        <ol className="flex flex-wrap items-center gap-3 text-xs">
+        <ol className="flex flex-wrap items-center gap-2 text-[12px]">
           {EXPORT_STAGES.map((sid, idx) => {
             const isDone = isSucceeded || idx < currentStageIdx;
             const isCurr = !isDone && idx === currentStageIdx;
-            const marker = isDone ? '✓' : isCurr ? '●' : '○';
             const tone = isDone
-              ? 'text-emerald-300 border-emerald-800/80 bg-emerald-950/50'
+              ? 'bg-kw-accent-weak text-kw-accent border-kw-accent/30'
               : isCurr
-                ? 'text-indigo-200 border-indigo-600 bg-indigo-950/60 font-semibold'
-                : 'text-slate-400 border-slate-800 bg-slate-900/50';
+                ? 'bg-kw-accent text-kw-on-accent border-kw-accent font-medium'
+                : 'bg-kw-raised text-kw-text-muted border-kw-border-subtle';
             return (
               <li
                 key={sid}
                 data-testid={`export-stage-${sid}`}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${tone}`}
+                className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-kw-sm border ${tone}`}
               >
-                <span aria-hidden="true">{marker}</span>
+                {isDone && <Check size={12} strokeWidth={2} aria-hidden="true" />}
+                {isCurr && (
+                  <span className="text-[8px] leading-none" aria-hidden="true">
+                    ●
+                  </span>
+                )}
                 <span>
                   {t(STAGE_I18N_KEY[sid] ?? 'editor.export.stageRender', undefined, locale)}
                 </span>
@@ -422,37 +448,35 @@ export function ExportPanel({
         </ol>
       )}
 
-      {/* Progress bar + status line */}
       {isRunning && (
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span data-testid="export-status-line" className="text-slate-100 font-medium">
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <span data-testid="export-status-line" className="text-kw-text font-medium">
               {t(
                 'editor.export.progressStep',
                 { current: currentStageIdx + 1, total: EXPORT_STAGES.length },
                 locale
               )}{' '}
-              · <strong className="font-mono">{Math.round(overallPct)}%</strong> ·{' '}
-              <span className="text-cyan-300">{etaText}</span>
+              · <strong className="font-mono kw-tnum text-[18px]">{Math.round(overallPct)}%</strong> ·{' '}
+              <span className="text-kw-text-muted">{etaText}</span>
             </span>
             {rateText && (
-              <span data-testid="export-rate-text" className="text-slate-300 font-mono">
+              <span data-testid="export-rate-text" className="text-kw-text-muted font-mono kw-tnum">
                 {rateText}
               </span>
             )}
           </div>
 
-          <div className="w-full h-2.5 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
+          <div className="w-full h-1.5 bg-kw-raised rounded-kw-full overflow-hidden">
             <div
               data-testid="export-progress-bar"
-              className="h-full bg-indigo-500 transition-all duration-200"
+              className="h-full bg-kw-accent transition-[width] duration-kw-panel ease-kw motion-reduce:transition-none"
               style={{ width: `${overallPct}%` }}
             />
           </div>
 
-          {/* Encoder + fps line */}
           {detail.encoder && (
-            <div className="flex flex-wrap gap-3 text-slate-300 font-mono text-[11px]">
+            <div className="flex flex-wrap gap-3 text-kw-text-muted font-mono kw-tnum text-[11px]">
               <span>{t('editor.export.progressEncoder', { encoder: detail.encoder }, locale)}</span>
               {detail.fps && (
                 <span>{t('editor.export.progressFps', { fps: detail.fps }, locale)}</span>
@@ -462,12 +486,11 @@ export function ExportPanel({
         </div>
       )}
 
-      {/* Stall warnings (15 s / 60 s) */}
       {isRunning && stallStatus === 'slow_warning' && (
         <div
           data-testid="export-stall-warning"
           role="status"
-          className="bg-amber-950/60 border border-amber-700/70 text-amber-200 rounded-lg px-3 py-2"
+          className="bg-kw-warning-weak border border-kw-warning/40 text-kw-warning rounded-kw-md px-3 py-2"
         >
           {t('job.stallWarning', undefined, locale)}
         </div>
@@ -477,101 +500,92 @@ export function ExportPanel({
         <div
           data-testid="export-stall-retry"
           role="alert"
-          className="bg-amber-950/70 border border-amber-600/80 text-amber-100 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+          className="bg-kw-warning-weak border border-kw-warning/40 text-kw-text rounded-kw-md px-3 py-2 flex flex-wrap items-center justify-between gap-2"
         >
           <span>{t('job.stallRetryHint', undefined, locale)}</span>
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="28"
             onClick={() => void handleConfirmCancel()}
-            className="bg-amber-600 hover:bg-amber-500 text-slate-950 font-semibold px-3 py-1 rounded transition"
           >
             {t('editor.export.cancelButton', undefined, locale)}
-          </button>
+          </Button>
         </div>
       )}
 
-      {/* Fallback notice */}
       {fallbackNotice && isRunning && (
         <div
           data-testid="export-fallback-notice"
-          className="bg-amber-950/60 border border-amber-700/70 text-amber-200 rounded-lg px-3 py-2"
+          className="bg-kw-warning-weak border border-kw-warning/40 text-kw-warning rounded-kw-md px-3 py-2"
         >
           {fallbackNotice}
         </div>
       )}
 
-      {/* Editing blocked notice */}
       {isRunning && (
         <div
           data-testid="export-editing-blocked"
-          className="bg-slate-900 border border-slate-700 text-slate-300 rounded-lg px-3 py-2"
+          className="bg-kw-raised border border-kw-border-subtle text-kw-text-muted rounded-kw-md px-3 py-2"
         >
           {t('editor.export.editingBlockedNotice', undefined, locale)}
         </div>
       )}
 
-      {/* Cancel button + cancel confirmation */}
       {isRunning && !confirmingCancel && (
         <div className="flex justify-end pt-1">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="28"
             data-testid="export-cancel-button"
             onClick={() => setConfirmingCancel(true)}
-            className="bg-slate-800 hover:bg-rose-900/70 border border-slate-700 hover:border-rose-700 text-slate-200 px-3 py-1.5 rounded-lg font-medium transition"
           >
             {t('editor.export.cancelButton', undefined, locale)}
-          </button>
+          </Button>
         </div>
       )}
 
-      {isRunning && confirmingCancel && (
-        <div
-          data-testid="export-cancel-confirm-dialog"
-          role="alertdialog"
-          className="bg-rose-950/60 border border-rose-700/80 rounded-lg p-3 space-y-2 text-rose-100"
-        >
-          <div className="font-semibold">
-            {t('editor.export.cancelConfirmTitle', undefined, locale)}
-          </div>
-          <p className="text-rose-200/90">
-            {t('editor.export.cancelConfirmBody', undefined, locale)}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              data-testid="btn-confirm-stop-export"
-              disabled={submittingCancel}
-              onClick={() => void handleConfirmCancel()}
-              className="bg-rose-600 hover:bg-rose-500 text-white font-semibold px-3 py-1.5 rounded transition"
-            >
-              {t('editor.export.cancelConfirmStop', undefined, locale)}
-            </button>
-            <button
-              type="button"
+      <Dialog
+        open={isRunning && confirmingCancel}
+        onClose={() => setConfirmingCancel(false)}
+        locale={locale}
+        data-testid="export-cancel-confirm-dialog"
+        title={t('editor.export.cancelConfirmTitle', undefined, locale)}
+        description={t('editor.export.cancelConfirmBody', undefined, locale)}
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              size="32"
               data-testid="btn-confirm-continue-export"
               disabled={submittingCancel}
               onClick={() => setConfirmingCancel(false)}
-              className="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 px-3 py-1.5 rounded transition"
             >
               {t('editor.export.cancelConfirmContinue', undefined, locale)}
-            </button>
-          </div>
-        </div>
-      )}
+            </Button>
+            <Button
+              variant="danger"
+              size="32"
+              data-testid="btn-confirm-stop-export"
+              loading={submittingCancel}
+              onClick={() => void handleConfirmCancel()}
+            >
+              {t('editor.export.cancelConfirmStop', undefined, locale)}
+            </Button>
+          </>
+        }
+      >
+        <span className="text-[12px] text-kw-text-muted">{outputDir}</span>
+      </Dialog>
 
-      {/* Success card */}
       {isSucceeded && (
-        <div
-          data-testid="export-success-card"
-          className="bg-emerald-950/40 border border-emerald-700/70 rounded-lg p-3.5 space-y-2.5 text-emerald-100"
-        >
-          <strong className="text-sm text-emerald-200">
+        <div data-testid="export-success-card" className="space-y-3">
+          <strong className="text-[14px] font-semibold text-kw-accent block">
             {t('editor.export.successTitle', undefined, locale)}
           </strong>
 
-          <div className="space-y-1 text-xs font-mono text-emerald-200/90">
+          <div className="space-y-1 text-[12px] font-mono kw-tnum text-kw-text-muted">
             {outputPath && (
-              <div data-testid="export-success-path" className="break-all">
+              <div data-testid="export-success-path" className="break-all text-kw-text">
                 {t('editor.export.successOutputPath', { path: outputPath }, locale)}
               </div>
             )}
@@ -608,93 +622,103 @@ export function ExportPanel({
           <div className="flex flex-wrap items-center gap-2 pt-1">
             {outputPath && (
               <>
-                <button
-                  type="button"
+                <Button
+                  variant="primary"
+                  size="32"
+                  leftIcon={<FolderOpen size={14} strokeWidth={1.5} />}
                   data-testid="btn-open-export-folder"
                   onClick={() => {
                     const dirPath = outputPath.replace(/[\\/][^\\/]+$/, '');
                     void onOpenFolder(dirPath);
                   }}
-                  className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg transition"
                 >
                   {t('editor.export.openFolderButton', undefined, locale)}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="32"
+                  leftIcon={<Play size={14} strokeWidth={1.5} />}
                   data-testid="btn-play-export"
                   onClick={() => void onPlayFile(outputPath)}
-                  className="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-medium px-3.5 py-1.5 rounded-lg transition"
                 >
                   {t('editor.export.playButton', undefined, locale)}
-                </button>
+                </Button>
               </>
             )}
-            <button
-              type="button"
+            {onViewInClips && (
+              <Button
+                variant="secondary"
+                size="32"
+                leftIcon={<Film size={14} strokeWidth={1.5} />}
+                data-testid="btn-view-in-clips"
+                onClick={onViewInClips}
+              >
+                {t('editor.exportChecklist.viewInClips', undefined, locale)}
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="32"
               data-testid="btn-export-again"
               onClick={onExportAgain}
-              className="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-medium px-3.5 py-1.5 rounded-lg transition"
             >
               {t('editor.export.exportAgainButton', undefined, locale)}
-            </button>
+            </Button>
           </div>
         </div>
       )}
 
-      {/* Interrupted banner */}
       {isInterrupted && (
         <div
           data-testid="export-interrupted-banner"
           role="alert"
-          className="bg-amber-950/70 border border-amber-700/80 text-amber-100 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+          className="bg-kw-warning-weak border border-kw-warning/40 text-kw-text rounded-kw-md px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
         >
           <span>{t('editor.export.interruptedNotice', undefined, locale)}</span>
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="28"
             data-testid="btn-retry-interrupted-export"
-            disabled={retrying}
+            loading={retrying}
             onClick={() => void handleRetry()}
-            className="bg-amber-600 hover:bg-amber-500 text-slate-950 font-semibold px-3.5 py-1.5 rounded-lg transition"
           >
             {t('editor.export.retryButton', undefined, locale)}
-          </button>
+          </Button>
         </div>
       )}
 
-      {/* Cancelled banner */}
       {isCancelled && (
         <div
           data-testid="export-cancelled-banner"
-          className="bg-slate-900 border border-slate-700 text-slate-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+          className="bg-kw-raised border border-kw-border text-kw-text rounded-kw-md px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
         >
           <span>{t('editor.export.cancelledNotice', undefined, locale)}</span>
           <div className="flex items-center gap-2">
             {job && (
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                size="28"
                 data-testid="btn-retry-cancelled-export"
-                disabled={retrying}
+                loading={retrying}
                 onClick={() => void handleRetry()}
-                className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold px-3 py-1.5 rounded-lg transition"
               >
                 {t('editor.export.retryButton', undefined, locale)}
-              </button>
+              </Button>
             )}
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="28"
               data-testid="btn-export-again-cancelled"
               onClick={onExportAgain}
-              className="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-medium px-3 py-1.5 rounded-lg transition"
             >
               {t('editor.export.exportAgainButton', undefined, locale)}
-            </button>
+            </Button>
           </div>
         </div>
       )}
 
-      {/* Failure banner */}
       {isFailed && (
-        <ErrorBanner
+        <Banner
           testId="export-error-banner"
           locale={locale}
           error={toErrorBannerModel(
@@ -715,6 +739,6 @@ export function ExportPanel({
       )}
 
       {renderHistorySection()}
-    </section>
+    </Panel>
   );
 }

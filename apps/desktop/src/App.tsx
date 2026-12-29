@@ -823,6 +823,11 @@ export function App() {
             headerChipJob={headerChipJob}
             headerChipEvent={headerChipEvent}
             onClickActivityChip={(projectId) => void handleOpenJobProject(projectId)}
+            fullBleed={
+              activeRoute === 'projects' &&
+              Boolean(selectedProject) &&
+              projectViewMode === 'editor'
+            }
           >
             {/* Top Crash Recovery Banner */}
             {crashStatus?.unclean_shutdown_detected && !crashStatus.banner_dismissed && (
@@ -1012,6 +1017,7 @@ export function App() {
                     setProjectViewMode('range');
                   }}
                   onOpenDiagnostics={() => navigateLegacyTab('diagnostics')}
+                  onOpenClips={() => handleSelectRoute('clips')}
                   onProjectUpdated={(updated) => setSelectedProject(updated)}
                   onStartGenerate={handleStartGenerate}
                 />
@@ -1096,14 +1102,19 @@ export function App() {
             </Dialog>
 
             {/* Debug Panel stays strictly debug-only behind import.meta.env.DEV */}
-            {import.meta.env.DEV && (
-              <details className="mt-6 bg-kw-surface border border-kw-border rounded-kw-lg p-4">
-                <summary className="cursor-pointer text-[12px] font-mono text-kw-text-muted">
-                  Developer Debug Panel (DEV only)
-                </summary>
-                <div className="mt-3">{import.meta.env.DEV && <DevPanel />}</div>
-              </details>
-            )}
+            {import.meta.env.DEV &&
+              !(
+                activeRoute === 'projects' &&
+                Boolean(selectedProject) &&
+                projectViewMode === 'editor'
+              ) && (
+                <details className="mt-6 bg-kw-surface border border-kw-border rounded-kw-lg p-4">
+                  <summary className="cursor-pointer text-[12px] font-mono text-kw-text-muted">
+                    Developer Debug Panel (DEV only)
+                  </summary>
+                  <div className="mt-3">{import.meta.env.DEV && <DevPanel />}</div>
+                </details>
+              )}
           </AppShell>
         </CommandRegistryProvider>
       </ToastProvider>

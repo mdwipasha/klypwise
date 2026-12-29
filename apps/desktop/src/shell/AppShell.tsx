@@ -22,6 +22,8 @@ export interface AppShellProps {
   headerChipJob: JobRecord | null;
   headerChipEvent: JobEventPayload | null;
   onClickActivityChip: (projectId: string) => void;
+  /** Full-bleed workspace mode (e.g. Editor) removes outer sidebar/header/padding. */
+  fullBleed?: boolean;
   children: ReactNode;
 }
 
@@ -40,8 +42,16 @@ export function AppShell({
   headerChipJob,
   headerChipEvent,
   onClickActivityChip,
+  fullBleed = false,
   children,
 }: AppShellProps) {
+  if (fullBleed) {
+    return (
+      <div className="h-screen w-full bg-kw-bg text-kw-text flex flex-col overflow-hidden">
+        <main className="flex-1 min-h-0 overflow-hidden">{children}</main>
+      </div>
+    );
+  }
   const parsedHeaderEvent = parseJobProgressPayload(headerChipJob, headerChipEvent);
   const headerChipPct = Math.round(parsedHeaderEvent?.overall.percent ?? 0);
   const headerChipStage = parsedHeaderEvent?.stage.id ?? headerChipJob?.stage ?? 'download';

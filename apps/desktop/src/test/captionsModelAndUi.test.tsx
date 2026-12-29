@@ -485,8 +485,12 @@ describe('EditorCaptionPanel & EditorView integration', () => {
     });
 
     expect(screen.getByTestId('operation-panel')).toBeInTheDocument();
-    expect(screen.getByTestId('crop-zoom-slider')).toBeEnabled();
     expect(screen.getByTestId('btn-set-in')).toBeEnabled();
+
+    // Crop zoom slider now lives in the Bingkai inspector tab per M2.3 layout
+    await user.click(screen.getByTestId('tab-frame'));
+    expect(screen.getByTestId('crop-zoom-slider')).toBeEnabled();
+    await user.click(screen.getByTestId('tab-captions'));
 
     await user.click(screen.getByTestId('operation-cancel-button'));
     const confirmDialog = screen.getByTestId('cancel-confirm-dialog');

@@ -10,6 +10,23 @@ import {
 } from '@klypwise/shared';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import {
+  AudioLines,
+  Captions,
+  Frame,
+  LayoutTemplate,
+  PanelRight,
+  Pause,
+  Play,
+  Redo2,
+  Repeat,
+  SkipBack,
+  SkipForward,
+  Undo2,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import {
   MouseEvent as ReactMouseEvent,
   useCallback,
   useEffect,
@@ -56,9 +73,10 @@ import {
   ProjectRecord,
   ThumbnailProgressEvent,
 } from '../ipc/bindings';
+import { Banner, Button, Chip, Dialog, IconButton, Logo, Panel, Skeleton, toErrorBannerModel } from '../ui';
+import { formatFrameTimecodeMs } from '../editor/frameMath';
 import { EditorCaptionPanel } from './EditorCaptionPanel';
 import { EditorTimeline, FilmstripStatus } from './EditorTimeline';
-import { ErrorBanner, toErrorBannerModel } from './ErrorBanner';
 import { estimateExportOutputSizeBytes, ExportPanel, ExportPanelMode } from './ExportPanel';
 
 export interface EditorViewProps {
@@ -68,8 +86,21 @@ export interface EditorViewProps {
   onBackHome: () => void;
   onChangeRange: (updated?: ProjectRecord) => void;
   onOpenDiagnostics: () => void;
+  onOpenClips?: () => void;
   onProjectUpdated: (project: ProjectRecord) => void;
   onStartGenerate?: (projectId: string) => Promise<JobRecord | null>;
+}
+
+const TIMELINE_HEIGHT_STORAGE_KEY = 'klypwise.editor.timelineHeightPx';
+
+function readTimelineHeightPx(): number {
+  try {
+    const raw = Number(window.localStorage.getItem(TIMELINE_HEIGHT_STORAGE_KEY));
+    if (Number.isFinite(raw) && raw >= 120 && raw <= 280) return Math.round(raw);
+  } catch {
+    // Ignore storage unavailability
+  }
+  return 150;
 }
 
 type SaveStatus = 'saved' | 'dirty' | 'saving' | 'error';
@@ -106,6 +137,7 @@ export function EditorView({
   onBackHome,
   onChangeRange,
   onOpenDiagnostics,
+  onOpenClips,
   onProjectUpdated,
   onStartGenerate,
 }: EditorViewProps) {
@@ -142,6 +174,26 @@ export function EditorView({
 
   // Right-side panel tab + Captions state (M1.6)
   const [activeTab, setActiveTab] = useState<'frame' | 'captions'>('frame');
+  const [timelineZoom, setTimelineZoom] = useState<number>(1);
+  const [timelineHeightPx, setTimelineHeightPx] = useState<number>(readTimelineHeightPx);
+  const [inspectorDrawerOpen, setInspectorDrawerOpen] = useState<boolean>(false);
+  const [isDesktopInspector, setIsDesktopInspector] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true;
+    const mq = window.matchMedia('(min-width: 1100px)');
+    return mq.matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 1100px)');
+    setIsDesktopInspector(mq.matches);
+    const onChange = (ev: MediaQueryListEvent) => setIsDesktopInspector(ev.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    return undefined;
+  }, []);
   const [captionsEtaPreview, setCaptionsEtaPreview] = useState<CaptionsEtaPreview | null>(null);
   const [captionJob, setCaptionJob] = useState<JobRecord | null>(null);
   const [captionLiveEvent, setCaptionLiveEvent] = useState<JobEventPayload | null>(null);
@@ -163,6 +215,8 @@ export function EditorView({
   const mediaTimeSecRef = useRef<number>(0);
   const stepVerifyCancelRef = useRef<(() => void) | null>(null);
   const isExportActiveRef = useRef<boolean>(false);
+  const showExportConfirmRef = useRef<() => void>(() => undefined);
+  const startCaptionsRef = useRef<() => Promise<void>>(async () => undefined);
 
   const isExportActive = exportMode === 'running';
   isExportActiveRef.current = isExportActive;
@@ -539,6 +593,16 @@ export function EditorView({
     return getZoomFromCropRect(currentCrop, media.width, media.height);
   }, [currentCrop, media]);
 
+  const handleTimelineHeightChange = useCallback((nextH: number) => {
+    const clamped = Math.max(120, Math.min(280, Math.round(nextH)));
+    setTimelineHeightPx(clamped);
+    try {
+      window.localStorage.setItem(TIMELINE_HEIGHT_STORAGE_KEY, String(clamped));
+    } catch {
+      // Ignore storage unavailability
+    }
+  }, []);
+
   // Throttled ~5 fps overview canvas redraw
   const drawOverviewFrame = useCallback(
     (force = false) => {
@@ -555,15 +619,19 @@ export function EditorView({
         if (!ctx) return;
         const cw = canvas.width;
         const ch = canvas.height;
+        const styles =
+          typeof window !== 'undefined' ? window.getComputedStyle(document.documentElement) : null;
+        const bgColor = styles?.getPropertyValue('--kw-bg').trim() || '#0d0e11';
+        const accentColor = styles?.getPropertyValue('--kw-accent').trim() || '#a6e56d';
         ctx.clearRect(0, 0, cw, ch);
         if (video.readyState >= 2) {
           ctx.drawImage(video, 0, 0, cw, ch);
         } else {
-          ctx.fillStyle = '#0f172a';
+          ctx.fillStyle = bgColor;
           ctx.fillRect(0, 0, cw, ch);
         }
         // Subtle vignette outside crop box
-        ctx.fillStyle = 'rgba(2, 6, 23, 0.55)';
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
         ctx.fillRect(0, 0, cw, ch);
         const rx = currentCrop.x * cw;
         const ry = currentCrop.y * ch;
@@ -577,7 +645,7 @@ export function EditorView({
           ctx.drawImage(video, 0, 0, cw, ch);
           ctx.restore();
         }
-        ctx.strokeStyle = '#34d399';
+        ctx.strokeStyle = accentColor;
         ctx.lineWidth = 2;
         ctx.strokeRect(rx, ry, rw, rh);
       } catch {
@@ -1008,6 +1076,99 @@ export function EditorView({
           seekToMs(getTrimBounds(st.composition).outMs);
         },
       },
+      {
+        id: 'editor.toggleLoop',
+        title: t('palette.shortcutLoop', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['loop', 'ulang', 'putar'],
+        shortcuts: [{ combo: 'L', display: 'L' }],
+        run: () => {
+          setLoopSelection((v) => !v);
+        },
+      },
+      {
+        id: 'editor.toggleCaptions',
+        title: t('palette.shortcutToggleCaptions', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['caption', 'subtitle', 'tampilkan', 'sembunyikan'],
+        shortcuts: [{ combo: 'C', display: 'C' }],
+        run: () => {
+          const st = editorStateRef.current;
+          if (!st || isExportActiveRef.current) return;
+          dispatchCommand({
+            type: 'setCaptionsEnabled',
+            enabled: !st.composition.captions.enabled,
+          });
+        },
+      },
+      {
+        id: 'editor.generateCaptions',
+        title: t('palette.shortcutGenerateCaptions', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['caption', 'otomatis', 'whisper', 'buat'],
+        shortcuts: [{ combo: 'Mod+Shift+C', display: 'Ctrl+Shift+C' }],
+        run: () => {
+          setActiveTab('captions');
+          setInspectorDrawerOpen(true);
+          void startCaptionsRef.current();
+        },
+      },
+      {
+        id: 'editor.export',
+        title: t('palette.shortcutExport', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['export', 'ekspor', 'render', 'mp4'],
+        shortcuts: [{ combo: 'Mod+E', display: 'Ctrl+E' }],
+        run: () => {
+          if (!editorStateRef.current || isExportActiveRef.current) return;
+          showExportConfirmRef.current();
+        },
+      },
+      {
+        id: 'editor.timelineZoomIn',
+        title: t('palette.shortcutTimelineZoomIn', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['timeline', 'zoom', 'perbesar'],
+        shortcuts: [{ combo: '=', display: '+' }],
+        run: () => {
+          setTimelineZoom((z) => Math.min(8, Math.round((z + 0.5) * 100) / 100));
+        },
+      },
+      {
+        id: 'editor.timelineZoomOut',
+        title: t('palette.shortcutTimelineZoomOut', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['timeline', 'zoom', 'perkecil'],
+        shortcuts: [{ combo: '-', display: '−' }],
+        run: () => {
+          setTimelineZoom((z) => Math.max(1, Math.round((z - 0.5) * 100) / 100));
+        },
+      },
+      {
+        id: 'editor.timelineFitSelection',
+        title: t('palette.shortcutTimelineFit', undefined, locale),
+        group: 'editor',
+        scope: 'editor',
+        keywords: ['timeline', 'fit', 'pas', 'pilihan'],
+        shortcuts: [{ combo: '0', display: '0' }],
+        run: () => {
+          const st = editorStateRef.current;
+          if (!st || st.bounds.sourceDurationMs <= 0) return;
+          const trim = getTrimBounds(st.composition);
+          const spanMs = Math.max(1000, trim.outMs - trim.inMs);
+          const target = Math.max(
+            1,
+            Math.min(8, Math.round((st.bounds.sourceDurationMs / (spanMs * 1.4)) * 100) / 100)
+          );
+          setTimelineZoom(target);
+        },
+      },
     ],
     [
       dispatchCommand,
@@ -1136,6 +1297,8 @@ export function EditorView({
     }
   }, [exportOutputDir]);
 
+  showExportConfirmRef.current = handleShowExportConfirm;
+
   const handleStartExport = useCallback(async () => {
     setExportBusyError(null);
     // Flush save first
@@ -1250,6 +1413,8 @@ export function EditorView({
     }
   }, [flushSave, project.id]);
 
+  startCaptionsRef.current = handleStartCaptions;
+
   const handleCancelCaptions = useCallback(async (jobId: string) => {
     const res = await commands.cancelJob(jobId);
     if (res.status === 'ok') {
@@ -1338,257 +1503,405 @@ export function EditorView({
 
   const saveBadgeTone =
     saveStatus === 'error'
-      ? 'bg-rose-950/70 border-rose-700 text-rose-200'
+      ? 'danger'
       : saveStatus === 'saving' || saveStatus === 'dirty'
-        ? 'bg-amber-950/70 border-amber-700 text-amber-200'
-        : 'bg-emerald-950/70 border-emerald-700 text-emerald-200';
+        ? 'warning'
+        : 'accent';
+
+  const qualityInfo = media
+    ? evaluateCropSourceQuality(currentCrop, media.width, media.height)
+    : null;
+  const qualityTierKey =
+    qualityInfo?.tier === 'baik'
+      ? 'editor.preview.qualityTierBaik'
+      : qualityInfo?.tier === 'sedang'
+        ? 'editor.preview.qualityTierSedang'
+        : 'editor.preview.qualityTierBuram';
+  const qualityChipTone =
+    qualityInfo?.tier === 'baik'
+      ? 'accent'
+      : qualityInfo?.tier === 'sedang'
+        ? 'warning'
+        : 'danger';
+  const formattedUpscale = qualityInfo
+    ? locale === 'id'
+      ? qualityInfo.effectiveUpscaleFactor.toFixed(1).replace('.', ',')
+      : qualityInfo.effectiveUpscaleFactor.toFixed(1)
+    : '1,0';
+  const selectedDurationMs = Math.max(0, currentTrim.outMs - currentTrim.inMs);
+
+  const inspectorBody =
+    !media || !editorState ? null : activeTab === 'frame' ? (
+      <div className="flex flex-col flex-1 min-h-0 gap-4">
+        {/* Layout selector */}
+        <div className="space-y-2">
+          <div className="text-[11px] font-medium uppercase tracking-wider text-kw-text-muted">
+            {t('editor.layout.title', undefined, locale)}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5" role="group" aria-label={t('editor.layout.title', undefined, locale)}>
+            <button
+              type="button"
+              data-testid="layout-option-fill"
+              aria-pressed="true"
+              className="flex flex-col items-center justify-center gap-0.5 rounded-kw-md border border-kw-accent bg-kw-accent-weak px-2 py-2 text-[11px] font-medium text-kw-accent"
+            >
+              <span>{t('editor.layout.fill', undefined, locale)}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="layout-option-split"
+              disabled
+              className="flex flex-col items-center justify-center gap-0.5 rounded-kw-md border border-kw-border-subtle bg-kw-surface-elevated/40 px-2 py-2 text-[11px] text-kw-text-subtle cursor-not-allowed"
+            >
+              <span>{t('editor.layout.split', undefined, locale)}</span>
+              <span className="text-[9px] text-kw-text-subtle">
+                {t('editor.tabs.soonBadge', undefined, locale)}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="layout-option-blur-fit"
+              disabled
+              className="flex flex-col items-center justify-center gap-0.5 rounded-kw-md border border-kw-border-subtle bg-kw-surface-elevated/40 px-2 py-2 text-[11px] text-kw-text-subtle cursor-not-allowed"
+            >
+              <span>{t('editor.layout.blurFit', undefined, locale)}</span>
+              <span className="text-[9px] text-kw-text-subtle">
+                {t('editor.tabs.soonBadge', undefined, locale)}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Zoom slider + numeric field + Tengah / Reset */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="editor-crop-zoom-input"
+              className="text-[11px] font-medium uppercase tracking-wider text-kw-text-muted"
+            >
+              {t('editor.preview.zoom', undefined, locale)}
+            </label>
+            <div className="flex items-center gap-1">
+              <input
+                id="editor-crop-zoom-input"
+                type="number"
+                data-testid="crop-zoom-input"
+                aria-label={t('editor.preview.zoom', undefined, locale)}
+                disabled={isExportActive}
+                min={MIN_CROP_ZOOM}
+                max={MAX_CROP_ZOOM}
+                step={0.05}
+                value={Number(cropZoom.toFixed(2))}
+                onChange={(ev) => {
+                  const raw = Number(ev.target.value);
+                  if (!Number.isFinite(raw)) return;
+                  const clamped = Math.min(MAX_CROP_ZOOM, Math.max(MIN_CROP_ZOOM, raw));
+                  dispatchCommand({
+                    type: 'zoom',
+                    factor: clamped,
+                    coalesceKey: 'number-zoom',
+                  });
+                }}
+                className="w-16 rounded-kw-sm border border-kw-border bg-kw-bg px-1.5 py-0.5 text-right font-mono kw-tnum text-[12px] text-kw-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-accent disabled:opacity-40"
+              />
+              <span className="text-[11px] font-mono text-kw-text-muted">×</span>
+            </div>
+          </div>
+
+          <input
+            type="range"
+            data-testid="crop-zoom-slider"
+            aria-label={t('editor.preview.zoom', undefined, locale)}
+            disabled={isExportActive}
+            min={MIN_CROP_ZOOM}
+            max={MAX_CROP_ZOOM}
+            step={0.05}
+            value={cropZoom}
+            onChange={(ev) =>
+              dispatchCommand({
+                type: 'zoom',
+                factor: Number(ev.target.value),
+                coalesceKey: 'slider-zoom',
+              })
+            }
+            className="w-full accent-kw-accent disabled:opacity-40"
+          />
+
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="28"
+              className="flex-1"
+              data-testid="btn-crop-center"
+              disabled={isExportActive}
+              onClick={() => dispatchCommand({ type: 'centerCrop' })}
+            >
+              {t('editor.preview.center', undefined, locale)}
+            </Button>
+            <Button
+              variant="secondary"
+              size="28"
+              className="flex-1"
+              data-testid="btn-crop-reset"
+              disabled={isExportActive}
+              onClick={() => dispatchCommand({ type: 'resetCrop' })}
+            >
+              {t('editor.preview.reset', undefined, locale)}
+            </Button>
+          </div>
+        </div>
+
+        {/* Full-source overview (draggable crop rect) */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-medium text-kw-text-muted">
+              {t('editor.preview.overviewTitle', undefined, locale)}
+            </span>
+            <span className="font-mono kw-tnum text-kw-text-subtle">
+              {media.width}×{media.height}
+            </span>
+          </div>
+
+          <div
+            ref={overviewContainerRef}
+            data-testid="editor-overview-container"
+            className="relative w-full aspect-video bg-black rounded-kw-md border border-kw-border overflow-hidden"
+          >
+            <canvas
+              ref={overviewCanvasRef}
+              data-testid="editor-overview-canvas"
+              width={480}
+              height={270}
+              className="w-full h-full block"
+            />
+            <div
+              data-testid="editor-overview-crop-box"
+              onMouseDown={handleOverviewMouseDown}
+              style={{
+                left: `${currentCrop.x * 100}%`,
+                top: `${currentCrop.y * 100}%`,
+                width: `${currentCrop.w * 100}%`,
+                height: `${currentCrop.h * 100}%`,
+              }}
+              className="absolute border-2 border-kw-accent bg-kw-accent-weak cursor-move"
+            />
+          </div>
+          <p className="text-[11px] leading-4 text-kw-text-subtle">
+            {t('editor.preview.overviewHint', undefined, locale)}
+          </p>
+        </div>
+
+        {/* Source quality indicator pinned near bottom */}
+        {qualityInfo && (
+          <div className="mt-auto pt-3 border-t border-kw-border-subtle space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span data-testid="crop-quality-badge" className="inline-flex">
+                <Chip tone={qualityChipTone} dot mono>
+                  {t(
+                    'editor.preview.qualityLabel',
+                    {
+                      tier: t(qualityTierKey, undefined, locale),
+                      factor: formattedUpscale,
+                    },
+                    locale
+                  )}
+                </Chip>
+              </span>
+            </div>
+            <p className="text-[11px] leading-4 text-kw-text-subtle">
+              {t('editor.preview.zoomSharpnessHint', undefined, locale)}
+            </p>
+          </div>
+        )}
+      </div>
+    ) : (
+      <EditorCaptionPanel
+        locale={locale}
+        composition={editorState.composition}
+        playheadOutputMs={playheadOutputMs}
+        etaPreview={captionsEtaPreview}
+        captionJob={captionJob}
+        captionLiveEvent={captionLiveEvent}
+        captionBusyError={captionBusyError}
+        accuratePreviewLoading={accuratePreviewLoading}
+        accuratePreviewOutcome={accuratePreviewOutcome}
+        accuratePreviewUrl={accuratePreviewUrl}
+        accuratePreviewError={accuratePreviewError}
+        editingDisabled={isExportActive}
+        onDispatch={dispatchCommand}
+        onGenerateCaptions={handleStartCaptions}
+        onCancelCaptions={handleCancelCaptions}
+        onSeekToOutputMs={(outMs) => seekToMs(currentTrim.inMs + outMs)}
+        onRunAccuratePreview={handleRunAccuratePreview}
+        onCloseAccuratePreview={() => setAccuratePreviewOutcome(null)}
+        onOpenDiagnostics={onOpenDiagnostics}
+      />
+    );
 
   return (
-    <section data-testid="editor-view" className="space-y-4">
-      {/* Header Toolbar */}
-      <div className="bg-slate-900/90 border border-slate-700/80 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
+    <section
+      data-testid="editor-view"
+      className="h-full min-h-0 flex flex-col bg-kw-bg text-kw-text overflow-hidden"
+    >
+      {/* 52px Top Bar */}
+      <header className="h-[52px] shrink-0 border-b border-kw-border bg-kw-surface px-3 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <Logo variant="mark" size={20} className="shrink-0" />
+          <Button
+            variant="ghost"
+            size="28"
             data-testid="btn-editor-back-home"
             onClick={() => void handleNavigateRequest('home')}
-            className="text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200"
           >
             ← {t('editor.backHome', undefined, locale)}
-          </button>
-          <button
-            type="button"
+          </Button>
+          <span className="text-kw-border-subtle shrink-0">/</span>
+          <h2 className="text-[13px] font-semibold text-kw-text truncate max-w-[180px] sm:max-w-[300px]">
+            {project.title}
+          </h2>
+          <Button
+            variant="ghost"
+            size="28"
             data-testid="btn-editor-change-range"
             disabled={isExportActive}
             onClick={() => void handleNavigateRequest('range')}
-            className="text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 disabled:opacity-40 disabled:cursor-not-allowed"
+            className="hidden sm:inline-flex"
           >
             {t('editor.changeRange', undefined, locale)}
-          </button>
-          <div className="min-w-0 pl-1">
-            <h2 className="text-sm font-semibold text-white truncate max-w-xs sm:max-w-md">
-              {project.title}
-            </h2>
-            <p className="text-[11px] text-slate-400">
-              {t('editor.title', undefined, locale)}
-              {media && (
-                <>
-                  {' '}
-                  ·{' '}
-                  {media.using_proxy
-                    ? t('editor.proxyBadge', undefined, locale)
-                    : t('editor.originalBadge', undefined, locale)}
-                </>
-              )}
-            </p>
-          </div>
+          </Button>
+          <span data-testid="editor-save-status" className="shrink-0">
+            <Chip tone={saveBadgeTone} dot>
+              {t(saveLabelKey, undefined, locale)}
+            </Chip>
+          </span>
+          {saveStatus === 'error' && (
+            <Button variant="secondary" size="28" onClick={() => void flushSave()}>
+              {t('job.actionRetry', undefined, locale)}
+            </Button>
+          )}
+          {media && (
+            <span className="hidden xl:inline-flex">
+              <Chip tone="neutral" mono>
+                {media.using_proxy
+                  ? t('editor.proxyBadge', undefined, locale)
+                  : t('editor.originalBadge', undefined, locale)}
+              </Chip>
+            </span>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
+        <div className="flex items-center gap-1.5 shrink-0">
+          <Button
+            variant="secondary"
+            size="28"
             data-testid="btn-undo"
             disabled={isExportActive || !editorState || editorState.undoStack.length === 0}
             onClick={handleUndo}
-            className="text-xs px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 disabled:opacity-40"
+            leftIcon={<Undo2 className="h-3.5 w-3.5" aria-hidden="true" />}
           >
-            ↶ {t('editor.undo', undefined, locale)}
-          </button>
-          <button
-            type="button"
+            <span className="hidden sm:inline">{t('editor.undo', undefined, locale)}</span>
+          </Button>
+          <Button
+            variant="secondary"
+            size="28"
             data-testid="btn-redo"
             disabled={isExportActive || !editorState || editorState.redoStack.length === 0}
             onClick={handleRedo}
-            className="text-xs px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 disabled:opacity-40"
+            leftIcon={<Redo2 className="h-3.5 w-3.5" aria-hidden="true" />}
           >
-            ↷ {t('editor.redo', undefined, locale)}
-          </button>
-
-          <span
-            data-testid="editor-save-status"
-            className={`text-[11px] font-medium px-2.5 py-1 rounded-full border ${saveBadgeTone}`}
+            <span className="hidden sm:inline">{t('editor.redo', undefined, locale)}</span>
+          </Button>
+          <IconButton
+            className="min-[1100px]:hidden"
+            data-testid="btn-inspector-toggle"
+            label={t('editor.layout.inspectorToggle', undefined, locale)}
+            aria-pressed={inspectorDrawerOpen}
+            onClick={() => setInspectorDrawerOpen((v) => !v)}
+            icon={<PanelRight className="h-4 w-4" aria-hidden="true" />}
+          />
+          <Button
+            variant="primary"
+            size="28"
+            data-testid="btn-export"
+            disabled={isExportActive || !editorState}
+            onClick={handleShowExportConfirm}
           >
-            {t(saveLabelKey, undefined, locale)}
-          </span>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              data-testid="btn-export"
-              disabled={isExportActive || !editorState}
-              onClick={handleShowExportConfirm}
-              className={
-                isExportActive || !editorState
-                  ? 'text-xs px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-400 cursor-not-allowed'
-                  : 'text-xs px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 border border-indigo-500 text-white font-semibold transition'
-              }
-            >
-              {t('editor.exportButton', undefined, locale)}
-            </button>
-            {isExportActive && (
-              <span className="text-[11px] text-amber-300">
-                {t('editor.export.editingBlockedNotice', undefined, locale)}
-              </span>
-            )}
-          </div>
+            {t('editor.exportButton', undefined, locale)}
+          </Button>
         </div>
-      </div>
+      </header>
 
-      {/* Export Confirmation / Progress / Result / History Panel */}
-      {(exportMode !== null || exportHistory.length > 0) && (
-        <ExportPanel
-          locale={locale}
-          mode={exportMode}
-          job={exportJob}
-          liveEvent={exportLiveEvent}
-          outputDir={exportOutputDir}
-          estimatedSizeBytes={exportEstimatedSizeBytes}
-          estimatedTimeSeconds={exportEstimatedTimeSeconds}
-          encoderLabel={exportEncoderLabel}
-          onStartExport={handleStartExport}
-          onCancelExport={handleCancelExport}
-          onRetryExport={handleRetryExport}
-          onOpenFolder={handleOpenExportFolder}
-          onPlayFile={handlePlayExportedFile}
-          onExportAgain={handleExportAgain}
-          onDismiss={handleDismissExport}
-          onOpenDiagnostics={onOpenDiagnostics}
-          busyError={exportBusyError}
-          exportHistory={exportHistory}
-        />
-      )}
+      {/* Banners / Export Status / Errors */}
+      {(exportMode !== null ||
+        exportHistory.length > 0 ||
+        saveError ||
+        loadError ||
+        decodeError ||
+        isExportActive) && (
+        <div className="shrink-0 max-h-[42vh] overflow-y-auto px-3 pt-2 space-y-2">
+          {isExportActive && (
+            <div className="text-[11px] text-kw-warning px-2">
+              {t('editor.export.editingBlockedNotice', undefined, locale)}
+            </div>
+          )}
 
-      {/* Unsaved navigation guard */}
-      {pendingNav && (
-        <div
-          data-testid="editor-unsaved-guard"
-          role="alertdialog"
-          className="bg-amber-950/70 border border-amber-700 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-100"
-        >
-          <div>
-            <p className="font-semibold">{t('editor.unsavedGuard.title', undefined, locale)}</p>
-            <p className="text-amber-200/90">{t('editor.unsavedGuard.body', undefined, locale)}</p>
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              data-testid="btn-guard-stay"
-              onClick={() => setPendingNav(null)}
-              className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white"
-            >
-              {t('editor.unsavedGuard.stay', undefined, locale)}
-            </button>
-            <button
-              type="button"
-              data-testid="btn-guard-leave"
-              onClick={() => {
-                const dest = pendingNav;
-                setPendingNav(null);
-                if (dest === 'home') onBackHome();
-                else onChangeRange(project);
-              }}
-              className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-slate-950 font-semibold"
-            >
-              {t('editor.unsavedGuard.leaveAnyway', undefined, locale)}
-            </button>
-          </div>
-        </div>
-      )}
+          {(exportMode !== null || exportHistory.length > 0) && (
+            <ExportPanel
+              locale={locale}
+              mode={exportMode}
+              job={exportJob}
+              liveEvent={exportLiveEvent}
+              outputDir={exportOutputDir}
+              estimatedSizeBytes={exportEstimatedSizeBytes}
+              estimatedTimeSeconds={exportEstimatedTimeSeconds}
+              encoderLabel={exportEncoderLabel}
+              clipDurationMs={exportDurationMs}
+              onStartExport={handleStartExport}
+              onCancelExport={handleCancelExport}
+              onRetryExport={handleRetryExport}
+              onOpenFolder={handleOpenExportFolder}
+              onPlayFile={handlePlayExportedFile}
+              onExportAgain={handleExportAgain}
+              onViewInClips={onOpenClips}
+              onDismiss={handleDismissExport}
+              onOpenDiagnostics={onOpenDiagnostics}
+              busyError={exportBusyError}
+              exportHistory={exportHistory}
+            />
+          )}
 
-      {/* Save error banner */}
-      {saveError && (
-        <ErrorBanner
-          testId="editor-save-error-banner"
-          locale={locale}
-          error={toErrorBannerModel(saveError, locale, [
-            {
-              label: t('job.actionRetry', undefined, locale),
-              variant: 'primary',
-              onClick: () => void flushSave(),
-            },
-          ])}
-          onOpenDiagnostics={onOpenDiagnostics}
-        />
-      )}
+          {saveError && (
+            <Banner
+              testId="editor-save-error-banner"
+              locale={locale}
+              error={toErrorBannerModel(saveError, locale, [
+                {
+                  label: t('job.actionRetry', undefined, locale),
+                  variant: 'primary',
+                  onClick: () => void flushSave(),
+                },
+              ])}
+              onOpenDiagnostics={onOpenDiagnostics}
+            />
+          )}
 
-      {loading && (
-        <div
-          data-testid="editor-loading"
-          className="bg-slate-900/70 border border-slate-800 rounded-xl p-6 text-xs text-slate-300"
-        >
-          {t('editor.loadingMedia', undefined, locale)}
-        </div>
-      )}
+          {loadError && !loading && (
+            <Banner
+              testId="editor-load-error-banner"
+              locale={locale}
+              error={toErrorBannerModel(loadError, locale, [
+                {
+                  label: t('job.actionRetry', undefined, locale),
+                  variant: 'primary',
+                  onClick: () => void loadMedia(),
+                },
+              ])}
+              onOpenDiagnostics={onOpenDiagnostics}
+            />
+          )}
 
-      {loadError && !loading && (
-        <ErrorBanner
-          testId="editor-load-error-banner"
-          locale={locale}
-          error={toErrorBannerModel(loadError, locale, [
-            {
-              label: t('job.actionRetry', undefined, locale),
-              variant: 'primary',
-              onClick: () => void loadMedia(),
-            },
-          ])}
-          onOpenDiagnostics={onOpenDiagnostics}
-        />
-      )}
-
-      {/* Media Missing State */}
-      {!loading && media?.media_missing && (
-        <div
-          data-testid="editor-media-missing-card"
-          role="alert"
-          className="bg-amber-950/50 border border-amber-700 rounded-xl p-5 space-y-3"
-        >
-          <h3 className="text-sm font-semibold text-amber-200">
-            {t('editor.errors.mediaMissingTitle', undefined, locale)}
-          </h3>
-          <p className="text-xs text-amber-100/90">
-            {t('editor.errors.mediaMissingBody', undefined, locale)}
-          </p>
-          <button
-            type="button"
-            data-testid="btn-redownload"
-            onClick={() => onChangeRange(project)}
-            className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-slate-950 text-xs font-semibold"
-          >
-            {t('editor.errors.redownloadAction', undefined, locale)}
-          </button>
-        </div>
-      )}
-
-      {/* Proxy Missing State */}
-      {!loading && media && !media.media_missing && media.proxy_missing && (
-        <div
-          data-testid="editor-proxy-missing-card"
-          role="alert"
-          className="bg-amber-950/50 border border-amber-700 rounded-xl p-5 space-y-3"
-        >
-          <h3 className="text-sm font-semibold text-amber-200">
-            {t('editor.errors.proxyMissingTitle', undefined, locale)}
-          </h3>
-          <p className="text-xs text-amber-100/90">
-            {t('editor.errors.proxyMissingBody', undefined, locale)}
-          </p>
-          <button
-            type="button"
-            data-testid="btn-reproxy"
-            disabled={reproxyLoading}
-            onClick={() => void handleReproxy()}
-            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold disabled:opacity-50"
-          >
-            {t('editor.errors.reproxyAction', undefined, locale)}
-          </button>
-        </div>
-      )}
-
-      {/* Main Editor Workspace */}
-      {!loading && media && !media.media_missing && !media.proxy_missing && editorState && (
-        <>
-          {decodeError && (
-            <ErrorBanner
+          {decodeError && !loading && media && (
+            <Banner
               testId="editor-decode-error-banner"
               locale={locale}
               error={{
@@ -1606,357 +1919,441 @@ export function EditorView({
               onOpenDiagnostics={onOpenDiagnostics}
             />
           )}
+        </div>
+      )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-            {/* Left: 9:16 Interactive Portrait Preview */}
-            <div className="lg:col-span-5 bg-slate-900/80 border border-slate-700/80 rounded-xl p-4 space-y-3 flex flex-col items-center">
-              <div className="w-full flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-200">
-                  {t('editor.preview.title', undefined, locale)}
-                </span>
-                <span className="font-mono text-[11px] text-slate-400">{cropZoom.toFixed(2)}×</span>
-              </div>
+      {/* Unsaved navigation guard Dialog */}
+      <Dialog
+        open={Boolean(pendingNav)}
+        onClose={() => setPendingNav(null)}
+        locale={locale}
+        data-testid="editor-unsaved-guard"
+        title={t('editor.unsavedGuard.title', undefined, locale)}
+        description={t('editor.unsavedGuard.body', undefined, locale)}
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              size="32"
+              data-testid="btn-guard-stay"
+              onClick={() => setPendingNav(null)}
+            >
+              {t('editor.unsavedGuard.stay', undefined, locale)}
+            </Button>
+            <Button
+              variant="primary"
+              size="32"
+              data-testid="btn-guard-leave"
+              onClick={() => {
+                const dest = pendingNav;
+                setPendingNav(null);
+                if (dest === 'home') onBackHome();
+                else if (dest === 'range') onChangeRange(project);
+              }}
+            >
+              {t('editor.unsavedGuard.leaveAnyway', undefined, locale)}
+            </Button>
+          </>
+        }
+      >
+        <span className="text-[12px] text-kw-text-muted">
+          {t('editor.unsavedGuard.body', undefined, locale)}
+        </span>
+      </Dialog>
 
-              <div
-                ref={previewContainerRef}
-                data-testid="editor-preview-viewport"
-                onMouseDown={handlePreviewMouseDown}
-                onWheel={handlePreviewWheel}
-                style={{ containerType: 'size' }}
-                className="relative w-64 max-w-full aspect-[9/16] bg-black rounded-lg border border-slate-700 overflow-hidden cursor-grab active:cursor-grabbing select-none"
-              >
-                <video
-                  ref={videoRef}
-                  data-testid="editor-video"
-                  src={playableAssetUrl ?? undefined}
-                  playsInline
-                  preload="metadata"
-                  onError={handleVideoDecodeError}
-                  style={{
-                    width: `${cropCss.widthPct}%`,
-                    height: `${cropCss.heightPct}%`,
-                    maxWidth: 'none',
-                    maxHeight: 'none',
-                    transform: cropCss.cssTransform,
-                  }}
-                  className="block object-fill pointer-events-none"
-                />
-                {editorState.composition.captions.enabled && activeCaptionCue && (
-                  <div
-                    data-testid="editor-caption-overlay"
-                    className="pointer-events-none absolute inset-x-0 px-[7.5%] flex flex-col items-center text-center leading-tight"
-                    style={(() => {
-                      const st = editorState.composition.captions.style;
-                      const safePct = clampSafeOffsetYPct(st.positionAnchor, st.offsetYPct);
-                      const posStyle: Record<string, string | number> = {
-                        fontFamily: `'${st.fontFamily}', sans-serif`,
-                        fontSize: `${st.fontSizePct}cqh`,
-                        fontWeight: st.weight,
-                        color: st.color,
-                      };
-                      if (st.positionAnchor === 'top') {
-                        posStyle.top = `${safePct}%`;
-                      } else if (st.positionAnchor === 'center') {
-                        posStyle.top = '50%';
-                        posStyle.transform = 'translateY(-50%)';
-                      } else {
-                        posStyle.bottom = `${safePct}%`;
-                      }
-                      const isBox = !st.shadow && st.outlinePx >= 7;
-                      if (!isBox) {
-                        const px = Math.max(0.5, st.outlinePx * 0.28);
-                        posStyle.textShadow = st.shadow
-                          ? `0 0 ${px}px ${st.outlineColor}, 0 2px 3px rgba(0,0,0,0.85)`
-                          : `0 0 ${px}px ${st.outlineColor}`;
-                      }
-                      return posStyle;
-                    })()}
-                  >
-                    {(() => {
-                      const st = editorState.composition.captions.style;
-                      const isBox = !st.shadow && st.outlinePx >= 7;
-                      const effAnim = effectiveCaptionAnimation(
-                        st.animation,
-                        editorState.composition.captions.words
-                      );
-                      return (
-                        <div
-                          className="space-y-0.5 rounded px-1.5 py-0.5"
-                          style={isBox ? { backgroundColor: st.outlineColor } : undefined}
-                        >
-                          {activeCaptionCue.lines.map((line, lineIdx) => (
-                            <div key={`ov-line-${lineIdx}`} className="whitespace-pre-wrap">
-                              {line.words.map((w, wIdx) => {
-                                const highlighted =
-                                  effAnim === 'word_highlight' && playheadOutputMs >= w.t0;
-                                return (
-                                  <span
-                                    key={w.id}
-                                    style={{
-                                      color: highlighted ? st.highlightColor : st.color,
-                                    }}
-                                  >
-                                    {wIdx > 0 ? ' ' : ''}
-                                    {w.text}
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          ))}
-                        </div>
-                      );
-                    })()}
-                  </div>
-                )}
-              </div>
+      {/* Loading skeleton */}
+      {loading && (
+        <div
+          data-testid="editor-loading"
+          className="flex-1 min-h-0 flex items-center justify-center p-6"
+        >
+          <div className="w-full max-w-3xl space-y-3">
+            <Skeleton className="h-[360px] w-full rounded-kw-lg" />
+            <Skeleton className="h-[140px] w-full rounded-kw-lg" />
+            <p className="text-[12px] text-kw-text-muted text-center">
+              {t('editor.loadingMedia', undefined, locale)}
+            </p>
+          </div>
+        </div>
+      )}
 
-              <p className="text-[11px] text-slate-400 text-center">
-                {t('editor.preview.panHint', undefined, locale)}
-              </p>
+      {/* Media Missing State */}
+      {!loading && media?.media_missing && (
+        <div className="flex-1 min-h-0 flex items-center justify-center p-6">
+          <Panel
+            data-testid="editor-media-missing-card"
+            role="alert"
+            className="max-w-md w-full border-kw-warning/45 bg-kw-warning-weak space-y-3"
+          >
+            <h3 className="text-[15px] font-semibold text-kw-warning">
+              {t('editor.errors.mediaMissingTitle', undefined, locale)}
+            </h3>
+            <p className="text-[13px] text-kw-text">
+              {t('editor.errors.mediaMissingBody', undefined, locale)}
+            </p>
+            <Button
+              variant="primary"
+              size="32"
+              data-testid="btn-redownload"
+              onClick={() => onChangeRange(project)}
+            >
+              {t('editor.errors.redownloadAction', undefined, locale)}
+            </Button>
+          </Panel>
+        </div>
+      )}
 
-              {/* Crop zoom, align & source-quality indicator */}
-              {(() => {
-                const quality = evaluateCropSourceQuality(currentCrop, media.width, media.height);
-                const tierKey =
-                  quality.tier === 'baik'
-                    ? 'editor.preview.qualityTierBaik'
-                    : quality.tier === 'sedang'
-                      ? 'editor.preview.qualityTierSedang'
-                      : 'editor.preview.qualityTierBuram';
-                const tierBadgeClass =
-                  quality.tier === 'baik'
-                    ? 'bg-emerald-950/70 border-emerald-700/80 text-emerald-200'
-                    : quality.tier === 'sedang'
-                      ? 'bg-amber-950/70 border-amber-700/80 text-amber-200'
-                      : 'bg-rose-950/70 border-rose-700/80 text-rose-200';
-                const formattedFactor =
-                  locale === 'id'
-                    ? quality.effectiveUpscaleFactor.toFixed(1).replace('.', ',')
-                    : quality.effectiveUpscaleFactor.toFixed(1);
-                return (
-                  <div className="w-full space-y-1.5">
-                    <div className="w-full flex flex-wrap items-center gap-2 text-xs">
-                      <label className="flex items-center gap-2 flex-1 min-w-[160px] text-slate-300">
-                        <span>{t('editor.preview.zoom', undefined, locale)}</span>
-                        <input
-                          type="range"
-                          data-testid="crop-zoom-slider"
-                          aria-label={t('editor.preview.zoom', undefined, locale)}
-                          disabled={isExportActive}
-                          min={MIN_CROP_ZOOM}
-                          max={MAX_CROP_ZOOM}
-                          step={0.05}
-                          value={cropZoom}
-                          onChange={(ev) =>
-                            dispatchCommand({
-                              type: 'zoom',
-                              factor: Number(ev.target.value),
-                              coalesceKey: 'slider-zoom',
-                            })
-                          }
-                          className="flex-1 accent-emerald-400 disabled:opacity-40"
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        data-testid="btn-crop-center"
-                        disabled={isExportActive}
-                        onClick={() => dispatchCommand({ type: 'centerCrop' })}
-                        className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
-                      >
-                        {t('editor.preview.center', undefined, locale)}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="btn-crop-reset"
-                        disabled={isExportActive}
-                        onClick={() => dispatchCommand({ type: 'resetCrop' })}
-                        className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
-                      >
-                        {t('editor.preview.reset', undefined, locale)}
-                      </button>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span
-                        data-testid="crop-quality-badge"
-                        className={`px-2 py-0.5 rounded border font-medium ${tierBadgeClass}`}
-                      >
-                        {t(
-                          'editor.preview.qualityLabel',
-                          {
-                            tier: t(tierKey, undefined, locale),
-                            factor: formattedFactor,
-                          },
-                          locale
-                        )}
-                      </span>
-                      <span className="text-slate-400">
-                        {t('editor.preview.zoomSharpnessHint', undefined, locale)}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
+      {/* Proxy Missing State */}
+      {!loading && media && !media.media_missing && media.proxy_missing && (
+        <div className="flex-1 min-h-0 flex items-center justify-center p-6">
+          <Panel
+            data-testid="editor-proxy-missing-card"
+            role="alert"
+            className="max-w-md w-full border-kw-warning/45 bg-kw-warning-weak space-y-3"
+          >
+            <h3 className="text-[15px] font-semibold text-kw-warning">
+              {t('editor.errors.proxyMissingTitle', undefined, locale)}
+            </h3>
+            <p className="text-[13px] text-kw-text">
+              {t('editor.errors.proxyMissingBody', undefined, locale)}
+            </p>
+            <Button
+              variant="primary"
+              size="32"
+              data-testid="btn-reproxy"
+              loading={reproxyLoading}
+              onClick={() => void handleReproxy()}
+            >
+              {t('editor.errors.reproxyAction', undefined, locale)}
+            </Button>
+          </Panel>
+        </div>
+      )}
 
-            {/* Right: Inspector Tabs (Frame & Crop Overview | Captions) + Transport */}
-            <div className="lg:col-span-7 space-y-4">
-              <div
-                role="tablist"
+      {/* Main Editor Workspace */}
+      {!loading && media && !media.media_missing && !media.proxy_missing && editorState && (
+        <>
+          <div className="flex-1 min-h-0 flex relative overflow-hidden">
+            {/* 72px Left Tool Rail */}
+            <nav
+              role="tablist"
+              aria-label={t('editor.tabs.frame', undefined, locale)}
+              className="w-[72px] shrink-0 border-r border-kw-border bg-kw-surface flex flex-col items-center py-2.5 gap-1.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                data-testid="tab-frame"
                 aria-label={t('editor.tabs.frame', undefined, locale)}
-                className="inline-flex rounded-lg bg-slate-900 border border-slate-700/80 p-1 gap-1 text-xs"
+                aria-selected={activeTab === 'frame'}
+                onClick={() => {
+                  setActiveTab('frame');
+                  if (!isDesktopInspector) setInspectorDrawerOpen(true);
+                }}
+                className={`w-[58px] py-2 rounded-kw-md flex flex-col items-center gap-1 text-[10px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-accent ${
+                  activeTab === 'frame'
+                    ? 'bg-kw-accent-weak text-kw-accent border border-kw-accent/40'
+                    : 'text-kw-text-muted hover:text-kw-text hover:bg-kw-surface-elevated border border-transparent'
+                }`}
               >
-                <button
-                  type="button"
-                  role="tab"
-                  data-testid="tab-frame"
-                  aria-selected={activeTab === 'frame'}
-                  onClick={() => setActiveTab('frame')}
-                  className={`px-3 py-1.5 rounded-md font-medium transition ${
-                    activeTab === 'frame'
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
+                <Frame className="h-4 w-4" aria-hidden="true" />
+                <span>{t('editor.tabs.frameShort', undefined, locale)}</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                data-testid="tab-captions"
+                aria-selected={activeTab === 'captions'}
+                onClick={() => {
+                  setActiveTab('captions');
+                  if (!isDesktopInspector) setInspectorDrawerOpen(true);
+                }}
+                className={`relative w-[58px] py-2 rounded-kw-md flex flex-col items-center gap-1 text-[10px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-accent ${
+                  activeTab === 'captions'
+                    ? 'bg-kw-accent-weak text-kw-accent border border-kw-accent/40'
+                    : 'text-kw-text-muted hover:text-kw-text hover:bg-kw-surface-elevated border border-transparent'
+                }`}
+              >
+                <Captions className="h-4 w-4" aria-hidden="true" />
+                <span>{t('editor.tabs.captions', undefined, locale)}</span>
+                {editorState.composition.captions.status === 'stale' && (
+                  <span
+                    className="absolute top-1.5 right-2 h-1.5 w-1.5 rounded-full bg-kw-warning"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled
+                data-testid="tab-template-disabled"
+                className="w-[58px] py-2 rounded-kw-md flex flex-col items-center gap-0.5 text-[10px] text-kw-text-subtle cursor-not-allowed border border-transparent"
+              >
+                <LayoutTemplate className="h-4 w-4" aria-hidden="true" />
+                <span>{t('editor.tabs.template', undefined, locale)}</span>
+                <span className="text-[9px]">{t('editor.tabs.soonBadge', undefined, locale)}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled
+                data-testid="tab-audio-disabled"
+                className="w-[58px] py-2 rounded-kw-md flex flex-col items-center gap-0.5 text-[10px] text-kw-text-subtle cursor-not-allowed border border-transparent"
+              >
+                <AudioLines className="h-4 w-4" aria-hidden="true" />
+                <span>{t('editor.tabs.audio', undefined, locale)}</span>
+                <span className="text-[9px]">{t('editor.tabs.soonBadge', undefined, locale)}</span>
+              </button>
+            </nav>
+
+            {/* Center: 9:16 Preview + Transport */}
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col items-center justify-between px-3 py-2.5 gap-2 overflow-hidden bg-kw-bg">
+              <div className="flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden">
+                <div
+                  ref={previewContainerRef}
+                  data-testid="editor-preview-viewport"
+                  onMouseDown={handlePreviewMouseDown}
+                  onWheel={handlePreviewWheel}
+                  style={{ containerType: 'size' }}
+                  className="relative h-full max-h-full max-w-full aspect-[9/16] bg-black rounded-kw-lg border border-kw-border overflow-hidden cursor-grab active:cursor-grabbing select-none"
                 >
-                  {t('editor.tabs.frame', undefined, locale)}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  data-testid="tab-captions"
-                  aria-selected={activeTab === 'captions'}
-                  onClick={() => setActiveTab('captions')}
-                  className={`px-3 py-1.5 rounded-md font-medium transition flex items-center gap-1.5 ${
-                    activeTab === 'captions'
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <span>{t('editor.tabs.captions', undefined, locale)}</span>
-                  {editorState.composition.captions.status === 'stale' && (
-                    <span className="h-2 w-2 rounded-full bg-amber-400" />
+                  <video
+                    ref={videoRef}
+                    data-testid="editor-video"
+                    src={playableAssetUrl ?? undefined}
+                    playsInline
+                    preload="metadata"
+                    onError={handleVideoDecodeError}
+                    style={{
+                      width: `${cropCss.widthPct}%`,
+                      height: `${cropCss.heightPct}%`,
+                      maxWidth: 'none',
+                      maxHeight: 'none',
+                      transform: cropCss.cssTransform,
+                    }}
+                    className="block object-fill pointer-events-none"
+                  />
+                  {editorState.composition.captions.enabled && activeCaptionCue && (
+                    <div
+                      data-testid="editor-caption-overlay"
+                      className="pointer-events-none absolute inset-x-0 px-[7.5%] flex flex-col items-center text-center leading-tight"
+                      style={(() => {
+                        const st = editorState.composition.captions.style;
+                        const safePct = clampSafeOffsetYPct(st.positionAnchor, st.offsetYPct);
+                        const posStyle: Record<string, string | number> = {
+                          fontFamily: `'${st.fontFamily}', sans-serif`,
+                          fontSize: `${st.fontSizePct}cqh`,
+                          fontWeight: st.weight,
+                          color: st.color,
+                        };
+                        if (st.positionAnchor === 'top') {
+                          posStyle.top = `${safePct}%`;
+                        } else if (st.positionAnchor === 'center') {
+                          posStyle.top = '50%';
+                          posStyle.transform = 'translateY(-50%)';
+                        } else {
+                          posStyle.bottom = `${safePct}%`;
+                        }
+                        const isBox = !st.shadow && st.outlinePx >= 7;
+                        if (!isBox) {
+                          const px = Math.max(0.5, st.outlinePx * 0.28);
+                          posStyle.textShadow = st.shadow
+                            ? `0 0 ${px}px ${st.outlineColor}, 0 2px 3px rgba(0,0,0,0.85)`
+                            : `0 0 ${px}px ${st.outlineColor}`;
+                        }
+                        return posStyle;
+                      })()}
+                    >
+                      {(() => {
+                        const st = editorState.composition.captions.style;
+                        const isBox = !st.shadow && st.outlinePx >= 7;
+                        const effAnim = effectiveCaptionAnimation(
+                          st.animation,
+                          editorState.composition.captions.words
+                        );
+                        return (
+                          <div
+                            className="space-y-0.5 rounded px-1.5 py-0.5"
+                            style={isBox ? { backgroundColor: st.outlineColor } : undefined}
+                          >
+                            {activeCaptionCue.lines.map((line, lineIdx) => (
+                              <div key={`ov-line-${lineIdx}`} className="whitespace-pre-wrap">
+                                {line.words.map((w, wIdx) => {
+                                  const highlighted =
+                                    effAnim === 'word_highlight' && playheadOutputMs >= w.t0;
+                                  return (
+                                    <span
+                                      key={w.id}
+                                      style={{
+                                        color: highlighted ? st.highlightColor : st.color,
+                                      }}
+                                    >
+                                      {wIdx > 0 ? ' ' : ''}
+                                      {w.text}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })()}
+                    </div>
                   )}
-                </button>
+                </div>
               </div>
 
-              {activeTab === 'frame' ? (
-                <div className="bg-slate-900/80 border border-slate-700/80 rounded-xl p-4 space-y-3">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-200">
-                      {t('editor.preview.overviewTitle', undefined, locale)}
-                    </span>
-                    <span className="font-mono text-[11px] text-slate-400">
-                      {media.width}×{media.height} · {media.fps.toFixed(2)} fps
-                    </span>
-                  </div>
-
-                  <div
-                    ref={overviewContainerRef}
-                    data-testid="editor-overview-container"
-                    className="relative w-full aspect-video bg-slate-950 rounded-lg border border-slate-700 overflow-hidden"
-                  >
-                    <canvas
-                      ref={overviewCanvasRef}
-                      data-testid="editor-overview-canvas"
-                      width={480}
-                      height={270}
-                      className="w-full h-full block"
-                    />
-                    {/* Draggable crop rect overlay */}
-                    <div
-                      data-testid="editor-overview-crop-box"
-                      onMouseDown={handleOverviewMouseDown}
-                      style={{
-                        left: `${currentCrop.x * 100}%`,
-                        top: `${currentCrop.y * 100}%`,
-                        width: `${currentCrop.w * 100}%`,
-                        height: `${currentCrop.h * 100}%`,
-                      }}
-                      className="absolute border-2 border-emerald-400 bg-emerald-400/10 cursor-move"
-                    />
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    {t('editor.preview.overviewHint', undefined, locale)}
-                  </p>
-                </div>
-              ) : (
-                <EditorCaptionPanel
-                  locale={locale}
-                  composition={editorState.composition}
-                  playheadOutputMs={playheadOutputMs}
-                  etaPreview={captionsEtaPreview}
-                  captionJob={captionJob}
-                  captionLiveEvent={captionLiveEvent}
-                  captionBusyError={captionBusyError}
-                  accuratePreviewLoading={accuratePreviewLoading}
-                  accuratePreviewOutcome={accuratePreviewOutcome}
-                  accuratePreviewUrl={accuratePreviewUrl}
-                  accuratePreviewError={accuratePreviewError}
-                  editingDisabled={isExportActive}
-                  onDispatch={dispatchCommand}
-                  onGenerateCaptions={handleStartCaptions}
-                  onCancelCaptions={handleCancelCaptions}
-                  onSeekToOutputMs={(outMs) => seekToMs(currentTrim.inMs + outMs)}
-                  onRunAccuratePreview={handleRunAccuratePreview}
-                  onCloseAccuratePreview={() => setAccuratePreviewOutcome(null)}
-                  onOpenDiagnostics={onOpenDiagnostics}
-                />
-              )}
-
-              {/* Transport Bar */}
-              <div className="bg-slate-900/80 border border-slate-700/80 rounded-xl p-4 space-y-3">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <button
-                    type="button"
+              {/* Compact Transport Bar */}
+              <div className="w-full max-w-2xl shrink-0 bg-kw-surface border border-kw-border rounded-kw-lg px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                <div className="flex items-center gap-1">
+                  <IconButton
+                    data-testid="btn-jump-in"
+                    label={t('editor.transport.jumpIn', undefined, locale)}
+                    onClick={() => seekToMs(currentTrim.inMs)}
+                    icon={<SkipBack className="h-3.5 w-3.5" aria-hidden="true" />}
+                  />
+                  <Button
+                    variant="primary"
+                    size="28"
                     data-testid="btn-play-pause"
                     onClick={() => void togglePlayPause()}
-                    className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold"
+                    leftIcon={
+                      isPlaying ? (
+                        <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                      )
+                    }
                   >
                     {isPlaying
                       ? t('editor.transport.pause', undefined, locale)
                       : t('editor.transport.play', undefined, locale)}
-                  </button>
+                  </Button>
+                  <IconButton
+                    data-testid="btn-jump-out"
+                    label={t('editor.transport.jumpOut', undefined, locale)}
+                    onClick={() => seekToMs(currentTrim.outMs)}
+                    icon={<SkipForward className="h-3.5 w-3.5" aria-hidden="true" />}
+                  />
 
-                  <button
-                    type="button"
+                  <div className="hidden md:flex items-center gap-0.5 ml-1">
+                    <Button
+                      variant="ghost"
+                      size="28"
+                      data-testid="btn-playhead-prev-sec"
+                      className="font-mono kw-tnum px-1.5 text-[11px]"
+                      onClick={() =>
+                        seekToMs(
+                          snapMsToFrame(
+                            playheadMs - 1000,
+                            editorState.bounds.fps,
+                            editorState.bounds.sourceDurationMs
+                          )
+                        )
+                      }
+                    >
+                      {t('editor.transport.prevSecond', undefined, locale)}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="28"
+                      data-testid="btn-playhead-prev-frame"
+                      className="font-mono kw-tnum px-1.5 text-[11px]"
+                      onClick={() => stepFrames(-1)}
+                    >
+                      {t('editor.transport.prevFrame', undefined, locale)}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="28"
+                      data-testid="btn-playhead-next-frame"
+                      className="font-mono kw-tnum px-1.5 text-[11px]"
+                      onClick={() => stepFrames(1)}
+                    >
+                      {t('editor.transport.nextFrame', undefined, locale)}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="28"
+                      data-testid="btn-playhead-next-sec"
+                      className="font-mono kw-tnum px-1.5 text-[11px]"
+                      onClick={() =>
+                        seekToMs(
+                          snapMsToFrame(
+                            playheadMs + 1000,
+                            editorState.bounds.fps,
+                            editorState.bounds.sourceDurationMs
+                          )
+                        )
+                      }
+                    >
+                      {t('editor.transport.nextSecond', undefined, locale)}
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Mono Timecode Summary */}
+                <div
+                  data-testid="transport-timecodes"
+                  className="hidden sm:flex items-center gap-2 font-mono kw-tnum text-[11px] text-kw-text-muted"
+                >
+                  <span className="text-kw-text font-medium">
+                    {formatFrameTimecodeMs(playheadMs)}
+                  </span>
+                  <span className="text-kw-border-subtle">·</span>
+                  <span>
+                    {formatFrameTimecodeMs(currentTrim.inMs)}–
+                    {formatFrameTimecodeMs(currentTrim.outMs)}
+                  </span>
+                  <span className="text-kw-border-subtle">·</span>
+                  <span className="text-kw-accent">
+                    {formatFrameTimecodeMs(selectedDurationMs)}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <IconButton
                     data-testid="btn-loop-toggle"
+                    label={t('editor.transport.loopSelection', undefined, locale)}
                     aria-pressed={loopSelection}
                     onClick={() => setLoopSelection((v) => !v)}
-                    className={`px-3 py-1.5 rounded-lg border font-medium ${
+                    className={
                       loopSelection
-                        ? 'bg-emerald-950/70 border-emerald-600 text-emerald-200'
-                        : 'bg-slate-800 border-slate-700 text-slate-300'
-                    }`}
-                  >
-                    {t('editor.transport.loopSelection', undefined, locale)}
-                  </button>
-
-                  <button
-                    type="button"
+                        ? 'bg-kw-accent-weak text-kw-accent border border-kw-accent/40'
+                        : undefined
+                    }
+                    icon={<Repeat className="h-3.5 w-3.5" aria-hidden="true" />}
+                  />
+                  <IconButton
                     data-testid="btn-mute-toggle"
+                    label={
+                      muted
+                        ? t('editor.transport.unmute', undefined, locale)
+                        : t('editor.transport.mute', undefined, locale)
+                    }
                     aria-pressed={muted}
                     onClick={() => setMuted((v) => !v)}
-                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
-                  >
-                    {muted
-                      ? t('editor.transport.unmute', undefined, locale)
-                      : t('editor.transport.mute', undefined, locale)}
-                  </button>
-
-                  <div className="flex items-center gap-1 ml-auto">
-                    <span className="text-slate-400 mr-1">
-                      {t('editor.transport.rate', undefined, locale)}:
-                    </span>
+                    icon={
+                      muted ? (
+                        <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      )
+                    }
+                  />
+                  <div className="flex items-center gap-0.5 ml-1">
                     {([0.5, 1, 2] as const).map((r) => (
                       <button
                         key={r}
                         type="button"
                         data-testid={`btn-rate-${r}`}
                         onClick={() => setPlaybackRate(r)}
-                        className={`px-2 py-1 rounded border font-mono ${
+                        className={`px-1.5 py-0.5 rounded-kw-sm border font-mono kw-tnum text-[11px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-accent ${
                           playbackRate === r
-                            ? 'bg-indigo-600 border-indigo-500 text-white'
-                            : 'bg-slate-800 border-slate-700 text-slate-300'
+                            ? 'bg-kw-accent-weak border-kw-accent text-kw-accent font-medium'
+                            : 'bg-transparent border-kw-border-subtle text-kw-text-muted hover:text-kw-text'
                         }`}
                       >
                         {r}×
@@ -1964,140 +2361,111 @@ export function EditorView({
                     ))}
                   </div>
                 </div>
-
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <button
-                    type="button"
-                    data-testid="btn-jump-in"
-                    onClick={() => seekToMs(currentTrim.inMs)}
-                    className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
-                  >
-                    ⏮ {t('editor.transport.jumpIn', undefined, locale)}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="btn-playhead-prev-sec"
-                    onClick={() =>
-                      seekToMs(
-                        snapMsToFrame(
-                          playheadMs - 1000,
-                          editorState.bounds.fps,
-                          editorState.bounds.sourceDurationMs
-                        )
-                      )
-                    }
-                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-mono"
-                  >
-                    {t('editor.transport.prevSecond', undefined, locale)}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="btn-playhead-prev-frame"
-                    onClick={() => stepFrames(-1)}
-                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-mono"
-                  >
-                    {t('editor.transport.prevFrame', undefined, locale)}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="btn-playhead-next-frame"
-                    onClick={() => stepFrames(1)}
-                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-mono"
-                  >
-                    {t('editor.transport.nextFrame', undefined, locale)}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="btn-playhead-next-sec"
-                    onClick={() =>
-                      seekToMs(
-                        snapMsToFrame(
-                          playheadMs + 1000,
-                          editorState.bounds.fps,
-                          editorState.bounds.sourceDurationMs
-                        )
-                      )
-                    }
-                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-mono"
-                  >
-                    {t('editor.transport.nextSecond', undefined, locale)}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="btn-jump-out"
-                    onClick={() => seekToMs(currentTrim.outMs)}
-                    className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
-                  >
-                    {t('editor.transport.jumpOut', undefined, locale)} ⏭
-                  </button>
-                </div>
-
-                <p className="text-[11px] text-slate-400">
-                  {t('editor.transport.shortcutsHint', undefined, locale)}
-                </p>
               </div>
             </div>
+
+            {/* Right 300px Inspector (single DOM mount: persistent >= 1100px, overlay drawer < 1100px) */}
+            {isDesktopInspector ? (
+              <aside
+                data-testid="editor-inspector"
+                aria-label={
+                  activeTab === 'frame'
+                    ? t('editor.tabs.frame', undefined, locale)
+                    : t('editor.tabs.captions', undefined, locale)
+                }
+                className="flex w-[300px] shrink-0 border-l border-kw-border bg-kw-surface flex-col overflow-y-auto p-3.5"
+              >
+                {inspectorBody}
+              </aside>
+            ) : (
+              inspectorDrawerOpen && (
+                <div
+                  data-testid="editor-inspector-drawer"
+                  className="absolute inset-y-0 right-0 z-20 w-[300px] max-w-[85vw] border-l border-kw-border bg-kw-surface shadow-xl flex flex-col overflow-y-auto p-3.5"
+                >
+                  <div className="flex items-center justify-between pb-2 mb-2 border-b border-kw-border-subtle">
+                    <span className="text-[12px] font-semibold text-kw-text">
+                      {activeTab === 'frame'
+                        ? t('editor.tabs.frame', undefined, locale)
+                        : t('editor.tabs.captions', undefined, locale)}
+                    </span>
+                    <IconButton
+                      label={t('editor.layout.closeInspector', undefined, locale)}
+                      onClick={() => setInspectorDrawerOpen(false)}
+                      icon={<X className="h-4 w-4" aria-hidden="true" />}
+                    />
+                  </div>
+                  {inspectorBody}
+                </div>
+              )
+            )}
           </div>
 
-          {/* Bottom: Timeline, Handles, Filmstrip, Trim Controls */}
-          <EditorTimeline
-            locale={locale}
-            sourceDurationMs={media.duration_ms}
-            handleBeforeMs={media.handle_before_ms}
-            handleAfterMs={media.handle_after_ms}
-            inMs={currentTrim.inMs}
-            outMs={currentTrim.outMs}
-            playheadMs={playheadMs}
-            maxClipSeconds={media.max_clip_seconds}
-            filmstripFrames={filmstripFrames}
-            filmstripStatus={filmstripStatus}
-            filmstripProgress={filmstripProgress}
-            onSeek={seekToMs}
-            onDragTrim={(nextIn, nextOut, coalesceKey) =>
-              dispatchCommand({
-                type: 'setTrim',
-                inMs: nextIn,
-                outMs: nextOut,
-                coalesceKey,
-              })
-            }
-            onSetInAtPlayhead={() =>
-              dispatchCommand({
-                type: 'setTrim',
-                inMs: playheadMs,
-                outMs: Math.max(playheadMs + 1, currentTrim.outMs),
-              })
-            }
-            onSetOutAtPlayhead={() =>
-              dispatchCommand({
-                type: 'setTrim',
-                inMs: Math.min(currentTrim.inMs, playheadMs - 1),
-                outMs: playheadMs,
-              })
-            }
-            onNudgeFrame={(edge, deltaFrames) =>
-              dispatchCommand({
-                type: edge === 'in' ? 'nudgeIn' : 'nudgeOut',
-                deltaFrames,
-                coalesceKey: `btn-${edge}-frame`,
-              })
-            }
-            onNudgeSecond={(edge, deltaSeconds) =>
-              dispatchCommand({
-                type: edge === 'in' ? 'nudgeIn' : 'nudgeOut',
-                deltaMs: deltaSeconds * 1000,
-                coalesceKey: `btn-${edge}-sec`,
-              })
-            }
-            onCancelFilmstrip={() => {
-              setFilmstripStatus('cancelled');
-              void Promise.resolve(commands.cancelProjectThumbnails(project.id)).catch(
-                () => undefined
-              );
-            }}
-            onRetryFilmstrip={() => void startFilmstrip()}
-            editingDisabled={isExportActive}
-          />
+          {/* Bottom Resizable Timeline */}
+          <div className="shrink-0">
+            <EditorTimeline
+              locale={locale}
+              sourceDurationMs={media.duration_ms}
+              handleBeforeMs={media.handle_before_ms}
+              handleAfterMs={media.handle_after_ms}
+              inMs={currentTrim.inMs}
+              outMs={currentTrim.outMs}
+              playheadMs={playheadMs}
+              maxClipSeconds={media.max_clip_seconds}
+              filmstripFrames={filmstripFrames}
+              filmstripStatus={filmstripStatus}
+              filmstripProgress={filmstripProgress}
+              zoom={timelineZoom}
+              onZoomChange={setTimelineZoom}
+              heightPx={timelineHeightPx}
+              onHeightChange={handleTimelineHeightChange}
+              onSeek={seekToMs}
+              onDragTrim={(nextIn, nextOut, coalesceKey) =>
+                dispatchCommand({
+                  type: 'setTrim',
+                  inMs: nextIn,
+                  outMs: nextOut,
+                  coalesceKey,
+                })
+              }
+              onSetInAtPlayhead={() =>
+                dispatchCommand({
+                  type: 'setTrim',
+                  inMs: playheadMs,
+                  outMs: Math.max(playheadMs + 1, currentTrim.outMs),
+                })
+              }
+              onSetOutAtPlayhead={() =>
+                dispatchCommand({
+                  type: 'setTrim',
+                  inMs: Math.min(currentTrim.inMs, playheadMs - 1),
+                  outMs: playheadMs,
+                })
+              }
+              onNudgeFrame={(edge, deltaFrames) =>
+                dispatchCommand({
+                  type: edge === 'in' ? 'nudgeIn' : 'nudgeOut',
+                  deltaFrames,
+                  coalesceKey: `btn-${edge}-frame`,
+                })
+              }
+              onNudgeSecond={(edge, deltaSeconds) =>
+                dispatchCommand({
+                  type: edge === 'in' ? 'nudgeIn' : 'nudgeOut',
+                  deltaMs: deltaSeconds * 1000,
+                  coalesceKey: `btn-${edge}-sec`,
+                })
+              }
+              onCancelFilmstrip={() => {
+                setFilmstripStatus('cancelled');
+                void Promise.resolve(commands.cancelProjectThumbnails(project.id)).catch(
+                  () => undefined
+                );
+              }}
+              onRetryFilmstrip={() => void startFilmstrip()}
+              editingDisabled={isExportActive}
+            />
+          </div>
         </>
       )}
     </section>

@@ -6,7 +6,7 @@ import {
   effectiveCaptionAnimation,
   groupCaptionWordsIntoCues,
 } from '@klypwise/shared';
-import { useMemo, useState } from 'react';
+import { UIEvent, useMemo, useState } from 'react';
 import type { EditorAction } from '../editor/editorState';
 import {
   AppCommandError,
@@ -15,10 +15,9 @@ import {
   JobRecord,
   PreviewCaptionsClipOutcome,
 } from '../ipc/bindings';
+import { Banner, Button, Dialog, OperationPanel, Switch, toErrorBannerModel } from '../ui';
 import { formatDurationRangeSeconds } from '../utils/etaFormat';
 import { formatTimecodeMs } from '../utils/timecode';
-import { ErrorBanner, toErrorBannerModel } from './ErrorBanner';
-import { OperationPanel } from './OperationPanel';
 
 interface EditorCaptionPanelProps {
   locale: SupportedLocale;
@@ -43,6 +42,8 @@ interface EditorCaptionPanelProps {
 }
 
 const FONT_OPTIONS: CaptionStyle['fontFamily'][] = ['Montserrat', 'Poppins', 'Inter', 'Anton'];
+const ESTIMATED_CUE_HEIGHT_PX = 96;
+const VIRTUAL_OVERSCAN_CUES = 4;
 
 export function EditorCaptionPanel({
   locale,
@@ -72,6 +73,8 @@ export function EditorCaptionPanel({
       return false;
     }
   });
+  const [slowModelDismissed, setSlowModelDismissed] = useState(false);
+  const [scrollTop, setScrollTop] = useState(0);
 
   const captions = composition.captions;
   const isJobRunning =
@@ -81,6 +84,20 @@ export function EditorCaptionPanel({
     () => groupCaptionWordsIntoCues(captions.words, captions.style),
     [captions.words, captions.style]
   );
+
+  // Simple deterministic window virtualization when cue list grows large
+  const useVirtualization = cues.length > 25;
+  const visibleStart = useVirtualization
+    ? Math.max(0, Math.floor(scrollTop / ESTIMATED_CUE_HEIGHT_PX) - VIRTUAL_OVERSCAN_CUES)
+    : 0;
+  const visibleEnd = useVirtualization
+    ? Math.min(cues.length, visibleStart + 14)
+    : cues.length;
+  const visibleCues = cues.slice(visibleStart, visibleEnd);
+  const topPadPx = useVirtualization ? visibleStart * ESTIMATED_CUE_HEIGHT_PX : 0;
+  const bottomPadPx = useVirtualization
+    ? Math.max(0, (cues.length - visibleEnd) * ESTIMATED_CUE_HEIGHT_PX)
+    : 0;
 
   const effectiveAnim = useMemo(
     () => effectiveCaptionAnimation(captions.style.animation, captions.words),
@@ -103,36 +120,31 @@ export function EditorCaptionPanel({
     : null;
 
   return (
-    <div
-      data-testid="editor-caption-panel"
-      className="bg-slate-900/80 border border-slate-700/80 rounded-xl p-4 space-y-4 text-xs"
-    >
+    <div data-testid="editor-caption-panel" className="space-y-4 text-[12px]">
       {/* Header & Top Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-3">
-          <h3 className="text-sm font-semibold text-white">
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[13px] font-semibold text-kw-text">
             {t('editor.captions.title', undefined, locale)}
           </h3>
-          <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              data-testid="toggle-captions-enabled"
-              disabled={editingDisabled}
-              checked={captions.enabled}
-              onChange={(ev) =>
-                onDispatch({ type: 'setCaptionsEnabled', enabled: ev.target.checked })
-              }
-              className="rounded accent-emerald-400"
-            />
-            <span>{t('editor.captions.enabledToggle', undefined, locale)}</span>
-          </label>
+          <Switch
+            data-testid="toggle-captions-enabled"
+            ariaLabel={t('editor.captions.enabledToggle', undefined, locale)}
+            disabled={editingDisabled}
+            checked={captions.enabled}
+            onCheckedChange={(checked) =>
+              onDispatch({ type: 'setCaptionsEnabled', enabled: checked })
+            }
+            label={t('editor.captions.enabledToggle', undefined, locale)}
+          />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex items-center gap-1.5 text-slate-300">
-            <span>{t('editor.captions.languageLabel', undefined, locale)}</span>
+          <label className="inline-flex items-center gap-1.5 text-kw-text-muted flex-1 min-w-[130px]">
+            <span className="sr-only">{t('editor.captions.languageLabel', undefined, locale)}</span>
             <select
               data-testid="select-captions-language"
+              aria-label={t('editor.captions.languageLabel', undefined, locale)}
               disabled={editingDisabled || isJobRunning}
               value={captions.language}
               onChange={(ev) =>
@@ -141,7 +153,7 @@ export function EditorCaptionPanel({
                   language: ev.target.value as Composition['captions']['language'],
                 })
               }
-              className="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-slate-200"
+              className="w-full h-8 bg-kw-bg border border-kw-border rounded-kw-sm px-2 text-kw-text text-[12px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-accent"
             >
               <option value="id">{t('editor.captions.langId', undefined, locale)}</option>
               <option value="en">{t('editor.captions.langEn', undefined, locale)}</option>
@@ -149,65 +161,80 @@ export function EditorCaptionPanel({
             </select>
           </label>
 
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="32"
             data-testid="btn-generate-captions"
             disabled={editingDisabled || isJobRunning}
             onClick={() => void onGenerateCaptions()}
-            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold disabled:opacity-40 disabled:cursor-not-allowed transition"
           >
             {captions.words.length > 0 || captions.status === 'stale'
               ? t('editor.captions.regenerateButton', undefined, locale)
               : t('editor.captions.generateButton', undefined, locale)}
-          </button>
+          </Button>
         </div>
       </div>
 
-      {/* Pre-start ETA Estimate + Slow-model note */}
+      {/* Pre-start ETA Estimate */}
       {etaPreview && etaRangeText && (
         <div
           data-testid="captions-eta-estimate"
-          className="text-[11px] text-slate-300 bg-slate-950/60 border border-slate-800 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+          className="text-[11px] text-kw-text-muted bg-kw-bg border border-kw-border-subtle rounded-kw-md px-3 py-2 font-mono kw-tnum"
         >
-          <span>
-            {t(
-              'editor.captions.etaEstimate',
-              { range: etaRangeText, model: etaPreview.modelId },
-              locale
-            )}
-          </span>
-          {etaPreview.downgradeSuggested && etaPreview.suggestedLighterModel && (
-            <span data-testid="captions-slow-model-hint" className="text-amber-300">
-              {t(
+          {t(
+            'editor.captions.etaEstimate',
+            { range: etaRangeText, model: etaPreview.modelId },
+            locale
+          )}
+        </div>
+      )}
+
+      {/* Dismissible lighter-model suggestion info Banner */}
+      {etaPreview?.downgradeSuggested &&
+        etaPreview.suggestedLighterModel &&
+        !slowModelDismissed && (
+          <Banner
+            tone="info"
+            testId="captions-slow-model-hint"
+            locale={locale}
+            error={{
+              code: '',
+              title: t('settings.speechDowngradeTitle', undefined, locale),
+              message: t(
                 'editor.captions.slowModelHint',
                 {
                   current: etaPreview.modelId,
                   lighter: etaPreview.suggestedLighterModel,
                 },
                 locale
-              )}
-            </span>
-          )}
-        </div>
-      )}
+              ),
+              actions: [
+                {
+                  label: t('editor.captions.dismissHint', undefined, locale),
+                  onClick: () => setSlowModelDismissed(true),
+                },
+              ],
+            }}
+          />
+        )}
 
       {/* Stale Banner when trim expanded outside transcribed coverage */}
       {captions.status === 'stale' && (
         <div
           data-testid="captions-stale-banner"
           role="alert"
-          className="bg-amber-950/60 border border-amber-600/70 text-amber-100 rounded-lg px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
+          className="bg-kw-warning-weak border border-kw-warning/40 text-kw-text rounded-kw-md px-3 py-2.5 space-y-2"
         >
-          <span>{t('editor.captions.staleBanner', undefined, locale)}</span>
-          <button
-            type="button"
+          <p className="text-[12px] leading-4">{t('editor.captions.staleBanner', undefined, locale)}</p>
+          <Button
+            variant="primary"
+            size="28"
             data-testid="btn-regenerate-stale-captions"
             disabled={editingDisabled || isJobRunning}
             onClick={() => void onGenerateCaptions()}
-            className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-500 text-slate-950 font-semibold disabled:opacity-40"
           >
             {t('editor.captions.regenerateButton', undefined, locale)}
-          </button>
+          </Button>
         </div>
       )}
 
@@ -230,216 +257,34 @@ export function EditorCaptionPanel({
       {!profanityDismissed && captions.words.length > 0 && (
         <div
           data-testid="captions-profanity-hint"
-          className="bg-slate-800/70 border border-slate-700 rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-slate-200"
+          className="bg-kw-raised border border-kw-border-subtle rounded-kw-md px-3 py-2 flex items-start justify-between gap-2 text-kw-text-muted text-[11px]"
         >
           <span>{t('editor.captions.profanityHint', undefined, locale)}</span>
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="28"
             data-testid="btn-dismiss-profanity-hint"
             onClick={handleDismissProfanity}
-            className="px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-slate-100 text-[11px] shrink-0"
           >
             {t('editor.captions.dismissHint', undefined, locale)}
-          </button>
+          </Button>
         </div>
       )}
 
       {/* Empty state */}
       {captions.words.length === 0 && !isJobRunning && (
-        <p data-testid="captions-empty-state" className="text-slate-400 py-2">
+        <p data-testid="captions-empty-state" className="text-kw-text-muted text-[12px] py-1">
           {t('editor.captions.emptyState', undefined, locale)}
         </p>
       )}
 
-      {/* Words & Lines Results Editor */}
-      {captions.words.length > 0 && (
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <span className="font-semibold text-slate-200">
-                {t('editor.captions.wordsTitle', { count: String(captions.words.length) }, locale)}
-              </span>
-              <span className="ml-2 text-[11px] text-slate-400">
-                {t('editor.captions.clickToSeekHint', undefined, locale)}
-              </span>
-            </div>
-            {captions.edits.length > 0 && (
-              <button
-                type="button"
-                data-testid="btn-reset-all-caption-edits"
-                disabled={editingDisabled}
-                onClick={() => onDispatch({ type: 'resetAllCaptionEdits' })}
-                className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] disabled:opacity-40"
-              >
-                {t('editor.captions.resetAllButton', undefined, locale)}
-              </button>
-            )}
-          </div>
-
-          <div
-            data-testid="captions-word-list"
-            className="max-h-60 overflow-y-auto space-y-2 pr-1 border border-slate-800 rounded-lg p-2 bg-slate-950/50"
-          >
-            {cues.map((cue, cueIdx) => (
-              <div
-                key={`cue-${cueIdx}-${cue.t0}`}
-                className="border border-slate-800/80 rounded-lg p-2 bg-slate-900/60 space-y-1.5"
-              >
-                <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
-                  <button
-                    type="button"
-                    onClick={() => onSeekToOutputMs(cue.t0)}
-                    className="hover:text-emerald-300 underline decoration-dotted"
-                  >
-                    {formatTimecodeMs(cue.t0)}
-                  </button>
-                  <span>{formatTimecodeMs(cue.t1)}</span>
-                </div>
-                <div className="space-y-1">
-                  {cue.lines.map((line, lineIdx) => (
-                    <div
-                      key={`line-${cueIdx}-${lineIdx}`}
-                      className="flex flex-wrap gap-1.5 items-center"
-                    >
-                      {line.words.map((w) => {
-                        const isActive = playheadOutputMs >= w.t0 && playheadOutputMs <= w.t1;
-                        const isEdited = captions.edits.some(
-                          (e) => e.wordId === w.id || e.insertedAfter === w.id
-                        );
-                        return (
-                          <div
-                            key={w.id}
-                            data-testid={`caption-word-item-${w.id}`}
-                            className={`flex items-center gap-1 rounded border px-1.5 py-1 ${
-                              isActive
-                                ? 'border-emerald-500 bg-emerald-950/40'
-                                : 'border-slate-700/80 bg-slate-800/60'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              data-testid={`btn-seek-word-${w.id}`}
-                              onClick={() => onSeekToOutputMs(w.t0)}
-                              className="font-mono text-[10px] text-slate-400 hover:text-emerald-300"
-                            >
-                              {formatTimecodeMs(w.t0)}
-                            </button>
-                            <input
-                              type="text"
-                              data-testid={`input-word-text-${w.id}`}
-                              aria-label={t('editor.captions.editWordAria', undefined, locale)}
-                              disabled={editingDisabled}
-                              value={w.text}
-                              onChange={(ev) =>
-                                onDispatch({
-                                  type: 'editCaptionWordText',
-                                  wordId: w.id,
-                                  text: ev.target.value,
-                                  coalesceKey: `edit-word-${w.id}`,
-                                })
-                              }
-                              className="w-24 bg-slate-950/80 border border-slate-700 rounded px-1.5 py-0.5 text-slate-100 text-xs"
-                            />
-                            <button
-                              type="button"
-                              data-testid={`btn-nudge-minus-${w.id}`}
-                              aria-label={t('editor.captions.nudgeMinusAria', undefined, locale)}
-                              disabled={editingDisabled}
-                              onClick={() =>
-                                onDispatch({
-                                  type: 'nudgeCaptionWordTiming',
-                                  wordId: w.id,
-                                  deltaMs: -50,
-                                  coalesceKey: `nudge-${w.id}`,
-                                })
-                              }
-                              className="px-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 text-[10px]"
-                            >
-                              ←
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`btn-nudge-plus-${w.id}`}
-                              aria-label={t('editor.captions.nudgePlusAria', undefined, locale)}
-                              disabled={editingDisabled}
-                              onClick={() =>
-                                onDispatch({
-                                  type: 'nudgeCaptionWordTiming',
-                                  wordId: w.id,
-                                  deltaMs: 50,
-                                  coalesceKey: `nudge-${w.id}`,
-                                })
-                              }
-                              className="px-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 text-[10px]"
-                            >
-                              →
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`btn-split-word-${w.id}`}
-                              disabled={editingDisabled}
-                              onClick={() => onDispatch({ type: 'splitCaptionWord', wordId: w.id })}
-                              className="px-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 text-[10px]"
-                            >
-                              {t('editor.captions.splitWordButton', undefined, locale)}
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`btn-merge-word-${w.id}`}
-                              disabled={editingDisabled}
-                              onClick={() =>
-                                onDispatch({ type: 'mergeCaptionWordWithNext', wordId: w.id })
-                              }
-                              className="px-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 text-[10px]"
-                            >
-                              {t('editor.captions.mergeNextButton', undefined, locale)}
-                            </button>
-                            {isEdited && (
-                              <button
-                                type="button"
-                                data-testid={`btn-reset-word-${w.id}`}
-                                disabled={editingDisabled}
-                                onClick={() =>
-                                  onDispatch({ type: 'resetCaptionWord', wordId: w.id })
-                                }
-                                className="px-1 rounded bg-slate-700 hover:bg-slate-600 text-amber-200 text-[10px]"
-                              >
-                                {t('editor.captions.resetWordButton', undefined, locale)}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              data-testid={`btn-delete-word-${w.id}`}
-                              disabled={editingDisabled}
-                              onClick={() =>
-                                onDispatch({ type: 'deleteCaptionWord', wordId: w.id })
-                              }
-                              className="px-1 rounded bg-rose-900/80 hover:bg-rose-800 text-rose-100 text-[10px]"
-                            >
-                              {t('editor.captions.deleteWordButton', undefined, locale)}
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* Style Presets & Controls (Available anytime) */}
-      <div className="border-t border-slate-800 pt-3 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-semibold text-slate-200">
+      <div className="border-t border-kw-border-subtle pt-3 space-y-3">
+        <div className="space-y-2">
+          <span className="block text-[12px] font-medium text-kw-text">
             {t('editor.captions.styleTitle', undefined, locale)}
           </span>
           <div className="flex items-center gap-1.5">
-            <span className="text-slate-400">
-              {t('editor.captions.presetLabel', undefined, locale)}:
-            </span>
             {(
               [
                 ['bersih', 'editor.captions.presetBersih'],
@@ -447,23 +292,23 @@ export function EditorCaptionPanel({
                 ['kotak', 'editor.captions.presetKotak'],
               ] as [CaptionStylePresetId, string][]
             ).map(([presetId, key]) => (
-              <button
+              <Button
                 key={presetId}
-                type="button"
+                variant="secondary"
+                size="28"
                 data-testid={`btn-preset-${presetId}`}
                 disabled={editingDisabled}
                 onClick={() => onDispatch({ type: 'applyCaptionPreset', preset: presetId })}
-                className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 disabled:opacity-40"
               >
                 {t(key, undefined, locale)}
-              </button>
+              </Button>
             ))}
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-slate-300">
-          <label className="space-y-1">
-            <span className="block text-[11px] text-slate-400">
+        <div className="grid grid-cols-2 gap-2.5 text-kw-text-muted">
+          <label className="space-y-1 col-span-2">
+            <span className="block text-[11px]">
               {t('editor.captions.fontLabel', undefined, locale)}
             </span>
             <select
@@ -476,7 +321,7 @@ export function EditorCaptionPanel({
                   patch: { fontFamily: ev.target.value as CaptionStyle['fontFamily'] },
                 })
               }
-              className="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-slate-100"
+              className="w-full h-8 bg-kw-bg border border-kw-border rounded-kw-sm px-2 text-kw-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-accent"
             >
               {FONT_OPTIONS.map((font) => (
                 <option key={font} value={font}>
@@ -486,8 +331,8 @@ export function EditorCaptionPanel({
             </select>
           </label>
 
-          <label className="space-y-1">
-            <span className="block text-[11px] text-slate-400">
+          <label className="space-y-1 col-span-2">
+            <span className="block text-[11px] font-mono kw-tnum">
               {t(
                 'editor.captions.fontSizeLabel',
                 { pct: captions.style.fontSizePct.toFixed(1) },
@@ -509,12 +354,12 @@ export function EditorCaptionPanel({
                   coalesceKey: 'caption-size',
                 })
               }
-              className="w-full accent-emerald-400"
+              className="w-full accent-kw-accent"
             />
           </label>
 
           <label className="space-y-1">
-            <span className="block text-[11px] text-slate-400">
+            <span className="block text-[11px]">
               {t('editor.captions.animationLabel', undefined, locale)}
             </span>
             <select
@@ -527,7 +372,7 @@ export function EditorCaptionPanel({
                   patch: { animation: ev.target.value as CaptionStyle['animation'] },
                 })
               }
-              className="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-slate-100"
+              className="w-full h-8 bg-kw-bg border border-kw-border rounded-kw-sm px-2 text-kw-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-accent"
             >
               <option value="none">{t('editor.captions.animNone', undefined, locale)}</option>
               <option value="phrase">{t('editor.captions.animPhrase', undefined, locale)}</option>
@@ -538,7 +383,7 @@ export function EditorCaptionPanel({
           </label>
 
           <label className="space-y-1">
-            <span className="block text-[11px] text-slate-400">
+            <span className="block text-[11px]">
               {t('editor.captions.positionLabel', undefined, locale)}
             </span>
             <select
@@ -553,7 +398,7 @@ export function EditorCaptionPanel({
                   },
                 })
               }
-              className="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-slate-100"
+              className="w-full h-8 bg-kw-bg border border-kw-border rounded-kw-sm px-2 text-kw-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-accent"
             >
               <option value="top">{t('editor.captions.anchorTop', undefined, locale)}</option>
               <option value="center">{t('editor.captions.anchorCenter', undefined, locale)}</option>
@@ -562,7 +407,7 @@ export function EditorCaptionPanel({
           </label>
 
           <label className="space-y-1">
-            <span className="block text-[11px] text-slate-400">
+            <span className="block text-[11px] font-mono kw-tnum">
               {t(
                 'editor.captions.offsetYLabel',
                 { pct: captions.style.offsetYPct.toFixed(0) },
@@ -584,12 +429,12 @@ export function EditorCaptionPanel({
                   coalesceKey: 'caption-offset-y',
                 })
               }
-              className="w-full accent-emerald-400"
+              className="w-full accent-kw-accent"
             />
           </label>
 
           <label className="space-y-1">
-            <span className="block text-[11px] text-slate-400">
+            <span className="block text-[11px] font-mono kw-tnum">
               {t(
                 'editor.captions.outlinePxLabel',
                 { px: captions.style.outlinePx.toFixed(1) },
@@ -611,11 +456,11 @@ export function EditorCaptionPanel({
                   coalesceKey: 'caption-outline',
                 })
               }
-              className="w-full accent-emerald-400"
+              className="w-full accent-kw-accent"
             />
           </label>
 
-          <label className="flex items-center gap-2">
+          <label className="flex items-center gap-2 text-[11px]">
             <input
               type="color"
               data-testid="color-caption-text"
@@ -627,12 +472,12 @@ export function EditorCaptionPanel({
                   patch: { color: ev.target.value.toUpperCase() },
                 })
               }
-              className="h-6 w-8 rounded border border-slate-700 bg-transparent"
+              className="h-6 w-7 rounded-kw-sm border border-kw-border bg-transparent"
             />
             <span>{t('editor.captions.colorLabel', undefined, locale)}</span>
           </label>
 
-          <label className="flex items-center gap-2">
+          <label className="flex items-center gap-2 text-[11px]">
             <input
               type="color"
               data-testid="color-caption-outline"
@@ -644,12 +489,12 @@ export function EditorCaptionPanel({
                   patch: { outlineColor: ev.target.value.toUpperCase() },
                 })
               }
-              className="h-6 w-8 rounded border border-slate-700 bg-transparent"
+              className="h-6 w-7 rounded-kw-sm border border-kw-border bg-transparent"
             />
             <span>{t('editor.captions.outlineColorLabel', undefined, locale)}</span>
           </label>
 
-          <label className="flex items-center gap-2">
+          <label className="flex items-center gap-2 text-[11px] col-span-2">
             <input
               type="color"
               data-testid="color-caption-highlight"
@@ -661,13 +506,13 @@ export function EditorCaptionPanel({
                   patch: { highlightColor: ev.target.value.toUpperCase() },
                 })
               }
-              className="h-6 w-8 rounded border border-slate-700 bg-transparent"
+              className="h-6 w-7 rounded-kw-sm border border-kw-border bg-transparent"
             />
             <span>{t('editor.captions.highlightColorLabel', undefined, locale)}</span>
           </label>
 
           <label className="space-y-1">
-            <span className="block text-[11px] text-slate-400">
+            <span className="block text-[11px]">
               {t('editor.captions.maxWordsLabel', undefined, locale)}
             </span>
             <input
@@ -683,12 +528,12 @@ export function EditorCaptionPanel({
                   patch: { maxWordsPerLine: Number(ev.target.value) },
                 })
               }
-              className="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-slate-100"
+              className="w-full h-8 bg-kw-bg border border-kw-border rounded-kw-sm px-2 text-kw-text font-mono kw-tnum"
             />
           </label>
 
           <label className="space-y-1">
-            <span className="block text-[11px] text-slate-400">
+            <span className="block text-[11px]">
               {t('editor.captions.maxLinesLabel', undefined, locale)}
             </span>
             <select
@@ -701,7 +546,7 @@ export function EditorCaptionPanel({
                   patch: { maxLines: Number(ev.target.value) as 1 | 2 | 3 },
                 })
               }
-              className="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-slate-100"
+              className="w-full h-8 bg-kw-bg border border-kw-border rounded-kw-sm px-2 text-kw-text font-mono kw-tnum"
             >
               {([1, 2, 3] as const).map((n) => (
                 <option key={n} value={n}>
@@ -711,8 +556,8 @@ export function EditorCaptionPanel({
             </select>
           </label>
 
-          <div className="flex flex-col justify-end gap-1.5">
-            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+          <div className="col-span-2 flex flex-wrap gap-3 pt-1">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px]">
               <input
                 type="checkbox"
                 data-testid="toggle-caption-shadow"
@@ -724,11 +569,11 @@ export function EditorCaptionPanel({
                     patch: { shadow: ev.target.checked },
                   })
                 }
-                className="rounded accent-emerald-400"
+                className="rounded-kw-sm accent-kw-accent"
               />
               <span>{t('editor.captions.shadowToggle', undefined, locale)}</span>
             </label>
-            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px]">
               <input
                 type="checkbox"
                 data-testid="toggle-caption-uppercase"
@@ -740,7 +585,7 @@ export function EditorCaptionPanel({
                     patch: { uppercase: ev.target.checked },
                   })
                 }
-                className="rounded accent-emerald-400"
+                className="rounded-kw-sm accent-kw-accent"
               />
               <span>{t('editor.captions.uppercaseToggle', undefined, locale)}</span>
             </label>
@@ -748,33 +593,33 @@ export function EditorCaptionPanel({
         </div>
 
         {showDtwFallbackNotice && (
-          <p data-testid="captions-dtw-fallback-note" className="text-[11px] text-amber-300">
+          <p data-testid="captions-dtw-fallback-note" className="text-[11px] text-kw-warning">
             {t('editor.captions.dtwFallbackNote', undefined, locale)}
           </p>
         )}
 
-        <p className="text-[11px] text-slate-400">
+        <p className="text-[11px] text-kw-text-muted leading-4">
           {t('editor.captions.emojiNote', undefined, locale)} ·{' '}
           {t('editor.captions.previewMethodNote', undefined, locale)}
         </p>
 
         {/* Accurate 5-second FFmpeg/libass render preview action */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <button
-            type="button"
-            data-testid="btn-accurate-preview"
-            disabled={editingDisabled || accuratePreviewLoading || captions.words.length === 0}
-            onClick={() => void onRunAccuratePreview()}
-            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold disabled:opacity-40 disabled:cursor-not-allowed transition"
-          >
-            {accuratePreviewLoading
-              ? t('editor.captions.accuratePreviewLoading', undefined, locale)
-              : t('editor.captions.accuratePreviewButton', undefined, locale)}
-          </button>
-        </div>
+        <Button
+          variant="secondary"
+          size="32"
+          data-testid="btn-accurate-preview"
+          loading={accuratePreviewLoading}
+          disabled={editingDisabled || accuratePreviewLoading || captions.words.length === 0}
+          onClick={() => void onRunAccuratePreview()}
+          className="w-full"
+        >
+          {accuratePreviewLoading
+            ? t('editor.captions.accuratePreviewLoading', undefined, locale)
+            : t('editor.captions.accuratePreviewButton', undefined, locale)}
+        </Button>
 
         {accuratePreviewError && (
-          <ErrorBanner
+          <Banner
             testId="captions-accurate-preview-error"
             locale={locale}
             error={toErrorBannerModel(accuratePreviewError, locale)}
@@ -782,33 +627,223 @@ export function EditorCaptionPanel({
           />
         )}
 
-        {accuratePreviewOutcome && accuratePreviewUrl && (
-          <div
-            data-testid="captions-accurate-preview-player"
-            className="bg-slate-950 border border-indigo-700/70 rounded-lg p-3 space-y-2"
-          >
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-indigo-200">
-                {t('editor.captions.accuratePreviewTitle', undefined, locale)}
-              </span>
-              <button
-                type="button"
-                data-testid="btn-close-accurate-preview"
-                onClick={onCloseAccuratePreview}
-                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px]"
-              >
-                {t('editor.captions.accuratePreviewClose', undefined, locale)}
-              </button>
-            </div>
+        <Dialog
+          open={Boolean(accuratePreviewOutcome && accuratePreviewUrl)}
+          onClose={onCloseAccuratePreview}
+          locale={locale}
+          maxWidthClass="max-w-xs"
+          data-testid="captions-accurate-preview-player"
+          title={t('editor.captions.accuratePreviewTitle', undefined, locale)}
+          footer={
+            <Button
+              variant="secondary"
+              size="32"
+              data-testid="btn-close-accurate-preview"
+              onClick={onCloseAccuratePreview}
+            >
+              {t('editor.captions.accuratePreviewClose', undefined, locale)}
+            </Button>
+          }
+        >
+          {accuratePreviewUrl && (
             <video
               controls
               autoPlay
               src={accuratePreviewUrl}
-              className="w-40 aspect-[9/16] mx-auto rounded border border-slate-700 bg-black"
+              className="w-48 aspect-[9/16] mx-auto rounded-kw-md border border-kw-border bg-kw-bg"
             />
-          </div>
-        )}
+          )}
+        </Dialog>
       </div>
+
+      {/* Words & Lines Results Editor (windowed/virtualized for large transcripts) */}
+      {captions.words.length > 0 && (
+        <div className="border-t border-kw-border-subtle pt-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="font-semibold text-kw-text">
+                {t('editor.captions.wordsTitle', { count: String(captions.words.length) }, locale)}
+              </span>
+              <span className="block text-[11px] text-kw-text-muted">
+                {t('editor.captions.clickToSeekHint', undefined, locale)}
+              </span>
+            </div>
+            {captions.edits.length > 0 && (
+              <Button
+                variant="ghost"
+                size="28"
+                data-testid="btn-reset-all-caption-edits"
+                disabled={editingDisabled}
+                onClick={() => onDispatch({ type: 'resetAllCaptionEdits' })}
+              >
+                {t('editor.captions.resetAllButton', undefined, locale)}
+              </Button>
+            )}
+          </div>
+
+          <div
+            data-testid="captions-word-list"
+            onScroll={(ev: UIEvent<HTMLDivElement>) => setScrollTop(ev.currentTarget.scrollTop)}
+            className="max-h-64 overflow-y-auto pr-1 border border-kw-border-subtle rounded-kw-md p-2 bg-kw-bg"
+          >
+            {topPadPx > 0 && <div style={{ height: `${topPadPx}px` }} aria-hidden="true" />}
+            <div className="space-y-2">
+              {visibleCues.map((cue, localIdx) => {
+                const cueIdx = visibleStart + localIdx;
+                return (
+                  <div
+                    key={`cue-${cueIdx}-${cue.t0}`}
+                    className="border border-kw-border-subtle rounded-kw-sm p-2 bg-kw-surface space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between text-[10px] text-kw-text-muted font-mono kw-tnum">
+                      <button
+                        type="button"
+                        onClick={() => onSeekToOutputMs(cue.t0)}
+                        className="hover:text-kw-accent underline decoration-dotted"
+                      >
+                        {formatTimecodeMs(cue.t0)}
+                      </button>
+                      <span>{formatTimecodeMs(cue.t1)}</span>
+                    </div>
+                    <div className="space-y-1">
+                      {cue.lines.map((line, lineIdx) => (
+                        <div
+                          key={`line-${cueIdx}-${lineIdx}`}
+                          className="flex flex-wrap gap-1.5 items-center"
+                        >
+                          {line.words.map((w) => {
+                            const isActive = playheadOutputMs >= w.t0 && playheadOutputMs <= w.t1;
+                            const isEdited = captions.edits.some(
+                              (e) => e.wordId === w.id || e.insertedAfter === w.id
+                            );
+                            return (
+                              <div
+                                key={w.id}
+                                data-testid={`caption-word-item-${w.id}`}
+                                className={`flex flex-wrap items-center gap-1 rounded-kw-sm border px-1.5 py-1 ${
+                                  isActive
+                                    ? 'border-kw-accent bg-kw-accent-weak'
+                                    : 'border-kw-border-subtle bg-kw-raised/60'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  data-testid={`btn-seek-word-${w.id}`}
+                                  onClick={() => onSeekToOutputMs(w.t0)}
+                                  className="font-mono kw-tnum text-[10px] text-kw-text-muted hover:text-kw-accent"
+                                >
+                                  {formatTimecodeMs(w.t0)}
+                                </button>
+                                <input
+                                  type="text"
+                                  data-testid={`input-word-text-${w.id}`}
+                                  aria-label={t('editor.captions.editWordAria', undefined, locale)}
+                                  disabled={editingDisabled}
+                                  value={w.text}
+                                  onChange={(ev) =>
+                                    onDispatch({
+                                      type: 'editCaptionWordText',
+                                      wordId: w.id,
+                                      text: ev.target.value,
+                                      coalesceKey: `edit-word-${w.id}`,
+                                    })
+                                  }
+                                  className="w-20 bg-kw-bg border border-kw-border rounded-kw-sm px-1.5 py-0.5 text-kw-text text-[11px]"
+                                />
+                                <button
+                                  type="button"
+                                  data-testid={`btn-nudge-minus-${w.id}`}
+                                  aria-label={t('editor.captions.nudgeMinusAria', undefined, locale)}
+                                  disabled={editingDisabled}
+                                  onClick={() =>
+                                    onDispatch({
+                                      type: 'nudgeCaptionWordTiming',
+                                      wordId: w.id,
+                                      deltaMs: -50,
+                                      coalesceKey: `nudge-${w.id}`,
+                                    })
+                                  }
+                                  className="px-1 rounded-kw-sm bg-kw-raised hover:bg-kw-border text-kw-text text-[10px]"
+                                >
+                                  ←
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`btn-nudge-plus-${w.id}`}
+                                  aria-label={t('editor.captions.nudgePlusAria', undefined, locale)}
+                                  disabled={editingDisabled}
+                                  onClick={() =>
+                                    onDispatch({
+                                      type: 'nudgeCaptionWordTiming',
+                                      wordId: w.id,
+                                      deltaMs: 50,
+                                      coalesceKey: `nudge-${w.id}`,
+                                    })
+                                  }
+                                  className="px-1 rounded-kw-sm bg-kw-raised hover:bg-kw-border text-kw-text text-[10px]"
+                                >
+                                  →
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`btn-split-word-${w.id}`}
+                                  disabled={editingDisabled}
+                                  onClick={() =>
+                                    onDispatch({ type: 'splitCaptionWord', wordId: w.id })
+                                  }
+                                  className="px-1 rounded-kw-sm bg-kw-raised hover:bg-kw-border text-kw-text text-[10px]"
+                                >
+                                  {t('editor.captions.splitWordButton', undefined, locale)}
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`btn-merge-word-${w.id}`}
+                                  disabled={editingDisabled}
+                                  onClick={() =>
+                                    onDispatch({ type: 'mergeCaptionWordWithNext', wordId: w.id })
+                                  }
+                                  className="px-1 rounded-kw-sm bg-kw-raised hover:bg-kw-border text-kw-text text-[10px]"
+                                >
+                                  {t('editor.captions.mergeNextButton', undefined, locale)}
+                                </button>
+                                {isEdited && (
+                                  <button
+                                    type="button"
+                                    data-testid={`btn-reset-word-${w.id}`}
+                                    disabled={editingDisabled}
+                                    onClick={() =>
+                                      onDispatch({ type: 'resetCaptionWord', wordId: w.id })
+                                    }
+                                    className="px-1 rounded-kw-sm bg-kw-warning-weak text-kw-warning text-[10px]"
+                                  >
+                                    {t('editor.captions.resetWordButton', undefined, locale)}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  data-testid={`btn-delete-word-${w.id}`}
+                                  disabled={editingDisabled}
+                                  onClick={() =>
+                                    onDispatch({ type: 'deleteCaptionWord', wordId: w.id })
+                                  }
+                                  className="px-1 rounded-kw-sm bg-kw-danger-weak text-kw-danger text-[10px]"
+                                >
+                                  {t('editor.captions.deleteWordButton', undefined, locale)}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {bottomPadPx > 0 && <div style={{ height: `${bottomPadPx}px` }} aria-hidden="true" />}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

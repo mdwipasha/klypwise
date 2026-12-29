@@ -599,7 +599,12 @@
       "nudgeOutMinusSec": "Keluar −1 dtk",
       "nudgeOutMinusFrame": "Keluar −1f",
       "nudgeOutPlusFrame": "Keluar +1f",
-      "nudgeOutPlusSec": "Keluar +1 dtk"
+      "nudgeOutPlusSec": "Keluar +1 dtk",
+      "zoomInAria": "Perbesar timeline",
+      "zoomOutAria": "Perkecil timeline",
+      "fitSelection": "Pas pilihan",
+      "resizeAria": "Ubah tinggi timeline",
+      "zoomLabel": "{zoom}×"
     },
     "filmstrip": {
       "generating": "Membuat filmstrip ({percent}%) · {eta}",
@@ -622,7 +627,27 @@
     },
     "tabs": {
       "frame": "Bingkai & Crop",
-      "captions": "Caption"
+      "frameShort": "Bingkai",
+      "captions": "Caption",
+      "template": "Template",
+      "audio": "Audio",
+      "soonBadge": "Segera"
+    },
+    "layout": {
+      "title": "Tata letak",
+      "fill": "Fill",
+      "split": "Split",
+      "blurFit": "Blur-fit",
+      "inspectorToggle": "Inspektor",
+      "closeInspector": "Tutup inspektor"
+    },
+    "exportChecklist": {
+      "title": "Aturan campaign",
+      "noTemplate": "Aturan campaign: belum ada template",
+      "durationRow": "Durasi {duration}",
+      "resolutionRow": "Resolusi {width}×{height} · {fps} fps",
+      "sizeRow": "Perkiraan ukuran {size}",
+      "viewInClips": "Lihat di Hasil klip"
     },
     "captions": {
       "title": "Caption Otomatis",
@@ -786,7 +811,14 @@
     "shortcutSetIn": "Tetapkan titik In di playhead",
     "shortcutSetOut": "Tetapkan titik Out di playhead",
     "shortcutJumpIn": "Lompat ke titik In",
-    "shortcutJumpOut": "Lompat ke titik Out"
+    "shortcutJumpOut": "Lompat ke titik Out",
+    "shortcutLoop": "Loop pilihan",
+    "shortcutGenerateCaptions": "Buat caption otomatis",
+    "shortcutToggleCaptions": "Tampilkan / sembunyikan caption",
+    "shortcutExport": "Ekspor klip",
+    "shortcutTimelineZoomIn": "Perbesar timeline",
+    "shortcutTimelineZoomOut": "Perkecil timeline",
+    "shortcutTimelineFit": "Pas pilihan di timeline"
   },
   "clips": {
     "title": "Hasil klip",
