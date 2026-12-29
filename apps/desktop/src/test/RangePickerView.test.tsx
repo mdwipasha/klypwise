@@ -1,7 +1,12 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { CommandPalette, CommandRegistryProvider } from '../commands';
+import { CommandPalette, CommandRegistryProvider, useCommandRegistry } from '../commands';
+
+function PaletteOpener() {
+  const ctx = useCommandRegistry();
+  return <CommandPalette open={true} onClose={vi.fn()} commands={ctx?.commands ?? []} locale="id" />;
+}
 import { RangePickerView } from '../components/RangePickerView';
 import { commands, JobRecord, PreviewConfigResponse, ProjectRecord } from '../ipc/bindings';
 import {
@@ -133,6 +138,20 @@ describe('Timecode parsing, validation & download estimate helpers', () => {
     expect(formatDownloadEstimateSummary(88.31, 'id')).toBe(
       'Perkiraan unduh: sekitar 1 mnt 30 dtk (1 mnt 15 dtk–2 mnt)'
     );
+  });
+
+  it('formats download estimates with handles and §5 rounding across 10s to 10m', () => {
+    const cases: Array<[number, string]> = [
+      [10, 'Perkiraan unduh: sekitar 20 dtk (20–30 dtk)'],
+      [60, 'Perkiraan unduh: sekitar 50 dtk (45 dtk–1 mnt 15 dtk)'],
+      [180, 'Perkiraan unduh: sekitar 2 mnt (1 mnt 45 dtk–2 mnt 45 dtk)'],
+      [300, 'Perkiraan unduh: sekitar 3 mnt 15 dtk (2 mnt 45 dtk–4 mnt 15 dtk)'],
+      [600, 'Perkiraan unduh: sekitar 6 mnt 15 dtk (5 mnt 15 dtk–8 mnt 15 dtk)'],
+    ];
+    for (const [rangeSec, expected] of cases) {
+      const est = estimateDownloadSeconds(rangeSec, 1.66, 10);
+      expect(formatDownloadEstimateSummary(est, 'id'), `range=${rangeSec}s`).toBe(expected);
+    }
   });
 
   it('extrapolates playback time smoothly and checks ad mismatch tolerance (>2s)', () => {
@@ -491,10 +510,13 @@ describe('RangePickerView UI (M2.2 dual bars, shortcuts, palette, fallback, pers
     expect(commands.openVideoInBrowser).toHaveBeenCalledWith(proj.id, 120);
     r1.unmount();
 
-    // Owner-restricted 150 -> calm notice, NO Retry button, NO E_PREVIEW_CONFIG banner
+    // Owner-restricted 150 -> control video probe, calm notice, NO Retry button, NO E_PREVIEW_CONFIG banner
     const r2 = setupBridgeMessageResponder(proj, cfg);
     r2.completeHandshake();
     r2.sendFromBridge({ type: 'error', code: 150 });
+    expect(r2.sentCommands.some((c) => c.type === 'load' && c.videoId === 'aqz-KE-bpKQ')).toBe(
+      true
+    );
     r2.sendFromBridge({ type: 'state', state: 'ready' });
     await waitFor(() => {
       expect(screen.getByTestId('timecode-only-panel')).toHaveTextContent(
@@ -503,6 +525,119 @@ describe('RangePickerView UI (M2.2 dual bars, shortcuts, palette, fallback, pers
     });
     expect(screen.queryByRole('button', { name: 'Coba lagi' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('preview-error-banner')).not.toBeInTheDocument();
+    expect(commands.recordPreviewEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fallback_reason: 'embed_disabled',
+        counter_kind: 'embed_disabled',
+        record_error_code: null,
+      })
+    );
+    r2.unmount();
+
+    // YouTube 153 => E_PREVIEW_CONFIG Banner + config_error counter
+    const r3 = setupBridgeMessageResponder(proj, cfg);
+    r3.completeHandshake();
+    r3.sendFromBridge({ type: 'error', code: 153 });
+    const errBanner = await screen.findByTestId('preview-error-banner');
+    expect(errBanner).toHaveTextContent('E_PREVIEW_CONFIG');
+    expect(commands.recordPreviewEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fallback_reason: 'config_error_153',
+        counter_kind: 'config_error',
+        record_error_code: 'E_PREVIEW_CONFIG',
+      })
+    );
+  });
+
+  it('restores saved range boundaries on reopen and seeds initial range from suggested_start_seconds', () => {
+    const reopened = buildProject({
+      status: 'ranged',
+      range_start_ms: 400_000,
+      range_end_ms: 525_000,
+    });
+    const r1 = render(
+      <RangePickerView
+        locale="id"
+        project={reopened}
+        previewConfig={buildPreviewConfig()}
+        onBackHome={vi.fn()}
+        onOpenDiagnostics={vi.fn()}
+        onProjectUpdated={vi.fn()}
+      />
+    );
+    expect((screen.getByTestId('range-start-input') as HTMLInputElement).value).toBe('00:06:40');
+    expect((screen.getByTestId('range-end-input') as HTMLInputElement).value).toBe('00:08:45');
+    r1.unmount();
+
+    const seeded = buildProject({
+      status: 'probed',
+      range_start_ms: null,
+      range_end_ms: null,
+      suggested_start_seconds: 185,
+    });
+    render(
+      <RangePickerView
+        locale="id"
+        project={seeded}
+        previewConfig={buildPreviewConfig()}
+        onBackHome={vi.fn()}
+        onOpenDiagnostics={vi.fn()}
+        onProjectUpdated={vi.fn()}
+      />
+    );
+    expect((screen.getByTestId('range-start-input') as HTMLInputElement).value).toBe('00:03:05');
+    expect((screen.getByTestId('range-end-input') as HTMLInputElement).value).toBe('00:04:05');
+  });
+
+  it('exposes range-scope commands in CommandPalette list (Ctrl K)', () => {
+    const proj = buildProject();
+    const cfg = buildPreviewConfig();
+    const origin = new URL(cfg.bridge_url).origin;
+    let lastNonce = '';
+    const fakeIframeWindow = {
+      postMessage: vi.fn((cmd: HostOutboundCommand) => {
+        if (cmd.type === 'hello') lastNonce = cmd.nonce;
+      }),
+    };
+    render(
+      <CommandRegistryProvider activeScopes={['global', 'range']}>
+        <RangePickerView
+          locale="id"
+          project={proj}
+          previewConfig={cfg}
+          onBackHome={vi.fn()}
+          onOpenDiagnostics={vi.fn()}
+          onProjectUpdated={vi.fn()}
+        />
+        <PaletteOpener />
+      </CommandRegistryProvider>
+    );
+    const iframe = screen.getByTitle('Pemutar pratinjau YouTube') as HTMLIFrameElement;
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: fakeIframeWindow,
+    });
+    act(() => {
+      iframe.dispatchEvent(new Event('load'));
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin,
+          source: fakeIframeWindow as unknown as MessageEventSource,
+          data: { type: 'ready', v: 1, nonce: lastNonce },
+        })
+      );
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin,
+          source: fakeIframeWindow as unknown as MessageEventSource,
+          data: { type: 'state', state: 'ready' },
+        })
+      );
+    });
+    expect(screen.getByTestId('command-palette')).toHaveTextContent('Set mulai di sini');
+    expect(screen.getByTestId('command-palette')).toHaveTextContent('Set akhir di sini');
+    expect(screen.getByTestId('command-palette')).toHaveTextContent('Geser mulai −1 dtk');
+    expect(screen.getByTestId('command-palette')).toHaveTextContent('Putar / hentikan loop rentang');
   });
 
   it('disables Set di sini during ads and shows calm max-range warning disabling Lanjut ke unduh', async () => {

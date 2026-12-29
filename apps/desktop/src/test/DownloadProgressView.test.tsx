@@ -277,4 +277,50 @@ describe('M2.2 DownloadProgressView (Progres unduhan)', () => {
     await user.click(chip);
     expect(onClickChip).toHaveBeenCalledWith('proj-dl-1');
   });
+
+  it('clamps displayed percent strictly within 0..100 and keeps progress bar monotonic on valid updates', () => {
+    const project = makeProject();
+    const job = makeJob();
+    const { rerender } = render(
+      <DownloadProgressView
+        locale="id"
+        project={project}
+        job={job}
+        liveEvent={makeEvent({ overall: { percent: 40 } })}
+        onCancelJob={vi.fn()}
+        onRetryJob={vi.fn()}
+        onOpenEditor={vi.fn()}
+        onPickAnotherRange={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('download-percent')).toHaveTextContent('40%');
+
+    rerender(
+      <DownloadProgressView
+        locale="id"
+        project={project}
+        job={job}
+        liveEvent={makeEvent({ overall: { percent: 68 } })}
+        onCancelJob={vi.fn()}
+        onRetryJob={vi.fn()}
+        onOpenEditor={vi.fn()}
+        onPickAnotherRange={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('download-percent')).toHaveTextContent('68%');
+
+    rerender(
+      <DownloadProgressView
+        locale="id"
+        project={project}
+        job={job}
+        liveEvent={makeEvent({ overall: { percent: 145 } })}
+        onCancelJob={vi.fn()}
+        onRetryJob={vi.fn()}
+        onOpenEditor={vi.fn()}
+        onPickAnotherRange={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('download-percent')).toHaveTextContent('100%');
+  });
 });
