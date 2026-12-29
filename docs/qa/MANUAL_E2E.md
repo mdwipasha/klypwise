@@ -104,3 +104,18 @@ Use this manual checklist to validate the full desktop application on a clean or
    - **Expected:** Header activity chip stays visible and clicking it returns to **Mengunduh**; finishing while away triggers a completion Toast with **Lihat**.
 7. Test **Batal** -> confirmation dialog explains download restarts from zero. Repeat the exact same range to verify the cache-hit notice (*"Klip sudah ada — melewati unduhan."*).
 8. Kill the app mid-download and relaunch -> Beranda shows **Terputus** with **Ulangi** opening **Mengunduh**. Try closing the window via `X` mid-download -> confirmation dialog asks whether to keep open or cancel & close.
+
+## 11. Editor Redesign (M2.3)
+
+1. Open a downloaded project into **Editor** (`1280×800` desktop window).
+   - **Expected:** 52 px top bar (mark, breadcrumb back to Beranda, title, save-state chip, **Urungkan**/**Ulangi**, primary **Ekspor**), 72 px left tool rail (**Bingkai**, **Caption**, disabled **Template**/**Audio** `Segera`), centered 9:16 preview scaled to available height with compact transport bar underneath, persistent 300 px right inspector, and resizable bottom timeline (150 px default).
+2. In **Bingkai**, verify **Fill** active and **Split**/**Blur-fit** disabled (`Segera`). Adjust zoom via slider and numeric input past `2.5×`, drag the overview crop box, and click **Tengah** / **Reset**.
+   - **Expected:** Quality badge updates **baik → sedang → buram** with sharpness hint; crop dragging on the 9:16 preview still works smoothly.
+3. Switch to **Caption** with no captions yet (`none`) -> check ETA range and language selector -> click **Buat caption otomatis**.
+   - **Expected:** Compact `OperationPanel` shows stage/ETA/**Batal** while editing (trim/timeline/crop) stays usable. After completion, toggle **Tampilkan caption**, test presets (**Bersih**/**Tebal**/**Kotak**), edit/split/merge/delete/nudge words, test click-to-seek, expand trim past transcript coverage to verify stale **Buat ulang** banner, and click **Pratinjau akurat**.
+4. Resize the bottom timeline by dragging its top edge (`120–280 px`), reload the app, and verify height persists. Test zoom (`Ctrl+wheel`, `+/−`), **Pas pilihan**, playhead scrubbing, and `role="slider"` in/out handles (`←`/`→` frame, `Shift` = 1 s).
+5. Resize window to `1024×640`.
+   - **Expected:** Zero overlap; inspector collapses into an overlay drawer toggled by the top-bar inspector icon button.
+6. Test keyboard-only flow via `Ctrl+K` (`editor` scope): `Putar/Jeda`, `Set Masuk/Keluar`, `Lompat ke In/Out`, `Loop`, `Urungkan/Ulangi`, `Tampilkan/Sembunyikan caption`, `Buat caption`, `Zoom timeline`, `Pas pilihan`, `Ekspor`.
+7. Open **Ekspor** -> verify **Periksa dan ekspor** checklist summary (including *"Aturan campaign: belum ada template"* placeholder row) -> start export -> verify stage chips, progress bar, fallback notice if triggered, editing lock, cancel confirm dialog, and success card (**Buka folder**, **Putar**, **Lihat di Hasil klip**, **Ekspor lagi**).
+8. Record CPU usage in Task Manager while playing a `1080p60` clip in the Editor (before vs. after M2.3 refactor).
