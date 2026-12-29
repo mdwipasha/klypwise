@@ -48,6 +48,7 @@ interface HomeViewProps {
   jobs?: JobRecord[];
   onNavigate: (tab: NavTab) => void;
   onOpenProject?: (project: ProjectRecord) => void;
+  onOpenDownloading?: (project: ProjectRecord) => void;
   onRetryJob?: (jobId: string) => Promise<void>;
 }
 
@@ -115,6 +116,7 @@ export function HomeView({
   jobs = [],
   onNavigate,
   onOpenProject,
+  onOpenDownloading,
   onRetryJob,
 }: HomeViewProps) {
   const [urlInput, setUrlInput] = useState('');
@@ -152,35 +154,12 @@ export function HomeView({
 
   const loadProjects = useCallback(async (sort: 'recent' | 'name') => {
     try {
-      try {
-        if (typeof commands.listProjectsLibrary === 'function') {
-          const res = await commands.listProjectsLibrary(sort);
-          if (res && res.status === 'ok' && Array.isArray(res.data)) {
-            setProjects(res.data);
-            return;
-          }
-        }
-      } catch {
-        // Fall back to listRecentProjects when library IPC is unavailable in isolated tests
-      }
-      if (typeof commands.listRecentProjects === 'function') {
-        const fallback = await commands.listRecentProjects();
-        if (fallback && fallback.status === 'ok' && Array.isArray(fallback.data)) {
-          const items: ProjectLibraryItem[] = fallback.data.map((project) => ({
-            project,
-            thumbnail_rel_path: null,
-            download_bytes: 0,
-          }));
-          if (sort === 'name') {
-            items.sort((a, b) =>
-              a.project.title.toLowerCase().localeCompare(b.project.title.toLowerCase())
-            );
-          }
-          setProjects(items);
-        }
+      const res = await commands.listProjectsLibrary(sort);
+      if (res.status === 'ok') {
+        setProjects(res.data);
       }
     } catch {
-      // Non-fatal in test/startup transitions
+      // Non-fatal in startup transitions
     } finally {
       setLoadingProjects(false);
     }
@@ -357,7 +336,11 @@ export function HomeView({
       } else {
         await commands.retryJob(jobId);
       }
-      onOpenProject?.(proj);
+      if (onOpenDownloading) {
+        onOpenDownloading(proj);
+      } else {
+        onOpenProject?.(proj);
+      }
     } finally {
       setRetryingJobId(null);
     }
@@ -726,10 +709,26 @@ export function HomeView({
                     title={proj.title}
                     meta={<span className="font-mono kw-tnum">{metaParts.join(' · ')}</span>}
                     status={statusChip}
-                    onActivate={() => onOpenProject?.(proj)}
+                    onActivate={() => {
+                      if (activeJob && onOpenDownloading) {
+                        onOpenDownloading(proj);
+                      } else {
+                        onOpenProject?.(proj);
+                      }
+                    }}
                     actions={
                       <div className="flex items-center gap-1.5">
-                        {interruptedJob ? (
+                        {activeJob ? (
+                          <Button
+                            size="28"
+                            variant="secondary"
+                            onClick={() =>
+                              onOpenDownloading ? onOpenDownloading(proj) : onOpenProject?.(proj)
+                            }
+                          >
+                            {t('home.actionOpen', undefined, locale)}
+                          </Button>
+                        ) : interruptedJob ? (
                           <Button
                             size="28"
                             variant="secondary"

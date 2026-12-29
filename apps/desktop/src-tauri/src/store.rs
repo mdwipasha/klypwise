@@ -3060,6 +3060,13 @@ impl<'a> ExportLibraryRepo<'a> {
         Ok(changed > 0)
     }
 
+    pub fn list_output_paths(&self) -> Result<Vec<String>, StoreError> {
+        let conn = self.store.lock_conn()?;
+        let mut stmt = conn.prepare("SELECT output_path FROM exports_library")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     pub fn count_unseen(&self, last_seen_at: u64) -> Result<u32, StoreError> {
         let conn = self.store.lock_conn()?;
         let c: i64 = conn.query_row(

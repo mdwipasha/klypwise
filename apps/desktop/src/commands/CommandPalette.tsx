@@ -16,7 +16,7 @@ export interface CommandPaletteProps {
   locale: SupportedLocale;
 }
 
-const GROUP_ORDER: readonly CommandGroup[] = ['navigation', 'actions', 'editor'];
+const GROUP_ORDER: readonly CommandGroup[] = ['navigation', 'actions', 'range', 'editor'];
 
 export function CommandPalette({ open, onClose, commands, locale }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
@@ -39,7 +39,9 @@ export function CommandPalette({ open, onClose, commands, locale }: CommandPalet
           ? t('palette.groupNavigation', undefined, locale)
           : group === 'actions'
             ? t('palette.groupActions', undefined, locale)
-            : t('palette.groupEditor', undefined, locale);
+            : group === 'range'
+              ? t('palette.groupRange', undefined, locale)
+              : t('palette.groupEditor', undefined, locale);
       groups.push({ group, label, items });
       flat.push(...items);
     }

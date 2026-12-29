@@ -1,5 +1,6 @@
 import { SupportedLocale, t } from '@klypwise/i18n';
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { Skeleton } from '../ui';
 import {
   BridgeFallbackInfo,
   BridgePreviewState,
@@ -66,6 +67,7 @@ export const BridgePlayer = forwardRef<BridgePlayerControls, BridgePlayerProps>(
     });
     const playerStateRef = useRef<BridgePreviewState>('loading');
     const [iframeLoaded, setIframeLoaded] = useState(false);
+    const [bridgeReady, setBridgeReady] = useState(false);
 
     const bridgeOrigin = useMemo(() => {
       try {
@@ -136,9 +138,13 @@ export const BridgePlayer = forwardRef<BridgePlayerControls, BridgePlayerProps>(
         },
         onStateChange: (next) => {
           playerStateRef.current = next;
+          if (next !== 'loading') {
+            setBridgeReady(true);
+          }
           callbacksRef.current.onStateChange?.(next);
         },
         onReady: (ms) => {
+          setBridgeReady(true);
           callbacksRef.current.onReady?.(ms);
         },
         onAdStateChange: (isAd) => {
@@ -155,6 +161,7 @@ export const BridgePlayer = forwardRef<BridgePlayerControls, BridgePlayerProps>(
 
       sessionRef.current = session;
       setIframeLoaded(false);
+      setBridgeReady(false);
 
       const handleMessage = (ev: MessageEvent) => {
         session.handleMessageEvent(ev);
@@ -217,8 +224,21 @@ export const BridgePlayer = forwardRef<BridgePlayerControls, BridgePlayerProps>(
     return (
       <div
         data-testid="bridge-player-frame-container"
-        className="w-full aspect-video min-w-[200px] min-h-[200px] rounded-xl overflow-hidden bg-slate-950 border border-slate-800"
+        className="relative w-full aspect-video min-w-[200px] min-h-[200px] rounded-kw-lg overflow-hidden bg-kw-bg border border-kw-border"
       >
+        {!bridgeReady && (
+          <div
+            data-testid="bridge-player-loading-skeleton"
+            className="absolute inset-0 p-4 flex flex-col justify-between bg-kw-surface"
+            aria-hidden="true"
+          >
+            <Skeleton className="h-4 w-40" rounded="sm" />
+            <div className="flex items-center justify-center">
+              <Skeleton className="h-12 w-12" rounded="full" />
+            </div>
+            <Skeleton className="h-2 w-full" rounded="full" />
+          </div>
+        )}
         <iframe
           ref={iframeRef}
           title={t('range.previewIframeTitle', undefined, props.locale ?? 'id')}
@@ -228,7 +248,7 @@ export const BridgePlayer = forwardRef<BridgePlayerControls, BridgePlayerProps>(
           referrerPolicy="strict-origin-when-cross-origin"
           sandbox="allow-scripts allow-same-origin allow-presentation"
           allow="autoplay; encrypted-media"
-          className="w-full h-full border-0 block"
+          className={`w-full h-full border-0 block ${bridgeReady ? '' : 'opacity-0 pointer-events-none'}`}
         />
       </div>
     );

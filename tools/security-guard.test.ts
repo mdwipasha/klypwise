@@ -106,6 +106,8 @@ describe('Security Baseline Guard', () => {
     expect(cap.permissions).toEqual([
       'core:default',
       'core:event:default',
+      // M2.2: required for closing the window after user confirms cancelling a running job.
+      'core:window:allow-destroy',
       {
         identifier: 'opener:allow-open-path',
         allow: [{ path: '$LOCALDATA/Klypwise/logs' }, { path: '$LOCALDATA/Klypwise-Dev/logs' }],

@@ -1,4 +1,5 @@
 import { SupportedLocale, t } from '@klypwise/i18n';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CommandPalette,
@@ -10,6 +11,7 @@ import {
 } from './commands';
 import { ClipsLibraryView } from './components/ClipsLibraryView';
 import { DevPanel } from './components/DevPanel';
+import { DownloadProgressView } from './components/DownloadProgressView';
 import { EditorView } from './components/EditorView';
 import { FirstRunNoticeModal } from './components/FirstRunNoticeModal';
 import { HomeView, NavTab } from './components/HomeView';
@@ -43,7 +45,7 @@ import {
 } from './shell/routes';
 import { SettingsShellView } from './shell/SettingsShellView';
 import { ComponentHealthState } from './shell/Sidebar';
-import { Banner, Button, Skeleton, ThemeProvider, ToastProvider, useToast } from './ui';
+import { Banner, Button, Dialog, Skeleton, ThemeProvider, ToastProvider, useToast } from './ui';
 import { copyTextToClipboard } from './utils/format';
 
 const LazyGalleryView = import.meta.env.DEV
@@ -285,13 +287,62 @@ function ExportToastBridge({
   return null;
 }
 
+function DownloadToastBridge({
+  locale,
+  lastDownloadEvent,
+  onOpenDownload,
+}: {
+  locale: SupportedLocale;
+  lastDownloadEvent: { id: string; projectId: string; succeeded: boolean } | null;
+  onOpenDownload: (projectId: string) => void;
+}) {
+  const { pushToast } = useToast();
+  const seenIdRef = useRef('');
+
+  useEffect(() => {
+    if (!lastDownloadEvent || seenIdRef.current === lastDownloadEvent.id) return;
+    seenIdRef.current = lastDownloadEvent.id;
+    pushToast({
+      tone: lastDownloadEvent.succeeded ? 'accent' : 'danger',
+      title: t(
+        lastDownloadEvent.succeeded ? 'job.toastDownloadDoneTitle' : 'job.toastDownloadFailedTitle',
+        undefined,
+        locale
+      ),
+      description: t(
+        lastDownloadEvent.succeeded ? 'job.toastDownloadDoneBody' : 'job.toastDownloadFailedBody',
+        undefined,
+        locale
+      ),
+      durationMs: 8000,
+      actions: [
+        {
+          label: t('job.toastOpenDownload', undefined, locale),
+          onClick: () => onOpenDownload(lastDownloadEvent.projectId),
+        },
+      ],
+    });
+  }, [lastDownloadEvent, locale, onOpenDownload, pushToast]);
+
+  return null;
+}
+
 export function App() {
   const [activeRoute, setActiveRoute] = useState<ShellRoute>('projects');
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSidebarCollapsed);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [selectedProject, setSelectedProject] = useState<ProjectRecord | null>(null);
-  const [projectViewMode, setProjectViewMode] = useState<'range' | 'editor'>('range');
+  const [projectViewMode, setProjectViewMode] = useState<'range' | 'downloading' | 'editor'>(
+    'range'
+  );
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+  const [closingApp, setClosingApp] = useState(false);
+  const [lastDownloadToast, setLastDownloadToast] = useState<{
+    id: string;
+    projectId: string;
+    succeeded: boolean;
+  } | null>(null);
   const [previewConfig, setPreviewConfig] = useState<PreviewConfigResponse>(DEFAULT_PREVIEW_CONFIG);
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [wsStatus, setWsStatus] = useState<WorkspaceStatus | null>(null);
@@ -427,6 +478,22 @@ export function App() {
                 setUnseenClipsCount((prev) => prev + 1);
               }
             }
+            if (
+              payload.kind === 'generate' &&
+              (payload.state === 'succeeded' || payload.state === 'failed')
+            ) {
+              const viewingThisDownload =
+                activeRoute === 'projects' &&
+                projectViewMode === 'downloading' &&
+                selectedProject?.id === payload.projectId;
+              if (!viewingThisDownload) {
+                setLastDownloadToast({
+                  id: `${payload.jobId}:${payload.state}`,
+                  projectId: payload.projectId,
+                  succeeded: payload.state === 'succeeded',
+                });
+              }
+            }
             if (payload.state === 'succeeded' && selectedProject?.id === payload.projectId) {
               void commands.getProject(payload.projectId).then((res) => {
                 if (!disposed && res.status === 'ok' && res.data) {
@@ -447,7 +514,7 @@ export function App() {
       disposed = true;
       if (unlistenFn) unlistenFn();
     };
-  }, [activeRoute, refreshJobs, selectedProject?.id]);
+  }, [activeRoute, projectViewMode, refreshJobs, selectedProject?.id]);
 
   const handleStartGenerate = useCallback(
     async (projectId: string): Promise<JobRecord | null> => {
@@ -515,16 +582,25 @@ export function App() {
     }
   }, []);
 
-  const handleOpenJobProject = useCallback(async (projectId: string) => {
-    setActiveRoute('projects');
-    const res = await commands.getProject(projectId).catch(() => null);
-    if (res && res.status === 'ok' && res.data) {
-      setSelectedProject(res.data);
-      setProjectViewMode(
-        res.data.status === 'downloaded' || res.data.status === 'edited' ? 'editor' : 'range'
-      );
-    }
-  }, []);
+  const handleOpenJobProject = useCallback(
+    async (projectId: string) => {
+      setActiveRoute('projects');
+      const res = await commands.getProject(projectId).catch(() => null);
+      if (res && res.status === 'ok' && res.data) {
+        setSelectedProject(res.data);
+        const relatedJob = jobs.find((j) => j.project_id === projectId && j.kind === 'generate');
+        const relState = relatedJob ? (jobEvents[relatedJob.id]?.state ?? relatedJob.status) : null;
+        if (relState === 'running' || relState === 'queued' || relState === 'interrupted') {
+          setProjectViewMode('downloading');
+        } else {
+          setProjectViewMode(
+            res.data.status === 'downloaded' || res.data.status === 'edited' ? 'editor' : 'range'
+          );
+        }
+      }
+    },
+    [jobEvents, jobs]
+  );
 
   const handleDismissCrash = async () => {
     const res = await commands.dismissCrashRecovery();
@@ -605,6 +681,53 @@ export function App() {
   const headerChipJob = activeJob ?? interruptedJob;
   const headerChipEvent = headerChipJob ? (jobEvents[headerChipJob.id] ?? null) : null;
 
+  const activeJobIdRef = useRef<string | null>(null);
+  activeJobIdRef.current = activeJob?.id ?? null;
+
+  useEffect(() => {
+    const hasTauri =
+      typeof window !== 'undefined' &&
+      typeof (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !==
+        'undefined';
+    if (!hasTauri) return;
+
+    let unlisten: (() => void) | null = null;
+    try {
+      const win = getCurrentWindow();
+      win
+        .onCloseRequested((ev) => {
+          if (activeJobIdRef.current) {
+            ev.preventDefault();
+            setCloseConfirmOpen(true);
+          }
+        })
+        .then((fn) => {
+          unlisten = fn;
+        })
+        .catch(() => undefined);
+    } catch {
+      // Ignore in mocked browser environments without window API
+    }
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const handleConfirmCloseAndCancel = useCallback(async () => {
+    setClosingApp(true);
+    try {
+      const runningId = activeJobIdRef.current;
+      if (runningId) {
+        await commands.cancelJob(runningId).catch(() => undefined);
+      }
+      await getCurrentWindow().destroy();
+    } catch {
+      setCloseConfirmOpen(false);
+    } finally {
+      setClosingApp(false);
+    }
+  }, []);
+
   const selectedProjectJob = selectedProject
     ? (jobs.find((j) => j.project_id === selectedProject.id) ?? null)
     : null;
@@ -618,7 +741,11 @@ export function App() {
           t('nav.projects', undefined, locale),
           selectedProject.title || selectedProject.source_video_id,
           t(
-            projectViewMode === 'editor' ? 'shell.breadcrumbEditor' : 'shell.breadcrumbRange',
+            projectViewMode === 'editor'
+              ? 'shell.breadcrumbEditor'
+              : projectViewMode === 'downloading'
+                ? 'shell.breadcrumbDownloading'
+                : 'shell.breadcrumbRange',
             undefined,
             locale
           ),
@@ -643,13 +770,15 @@ export function App() {
 
   const activeScopes = useMemo<CommandScope[]>(() => {
     const scopes: CommandScope[] = ['global'];
-    if (paletteOpen) {
+    if (paletteOpen || closeConfirmOpen) {
       scopes.push('modal');
+    } else if (activeRoute === 'projects' && selectedProject && projectViewMode === 'range') {
+      scopes.push('range');
     } else if (activeRoute === 'projects' && selectedProject && projectViewMode === 'editor') {
       scopes.push('editor');
     }
     return scopes;
-  }, [activeRoute, paletteOpen, projectViewMode, selectedProject]);
+  }, [activeRoute, closeConfirmOpen, paletteOpen, projectViewMode, selectedProject]);
 
   return (
     <ThemeProvider>
@@ -658,6 +787,11 @@ export function App() {
           locale={locale}
           lastExportEvent={lastExportToast}
           onOpenClips={() => handleSelectRoute('clips')}
+        />
+        <DownloadToastBridge
+          locale={locale}
+          lastDownloadEvent={lastDownloadToast}
+          onOpenDownload={(projectId) => void handleOpenJobProject(projectId)}
         />
         <CommandRegistryProvider activeScopes={activeScopes}>
           <GlobalCommandsBridge
@@ -817,6 +951,11 @@ export function App() {
                       proj.status === 'downloaded' || proj.status === 'edited' ? 'editor' : 'range'
                     );
                   }}
+                  onOpenDownloading={(proj) => {
+                    setJobActionError(null);
+                    setSelectedProject(proj);
+                    setProjectViewMode('downloading');
+                  }}
                   onRetryJob={async (jobId) => {
                     await handleRetryJob(jobId);
                   }}
@@ -827,23 +966,37 @@ export function App() {
                   locale={locale}
                   project={selectedProject}
                   previewConfig={previewConfig}
-                  projectJob={selectedProjectJob}
-                  projectJobEvent={selectedProjectJobEvent}
-                  busyJobError={jobActionError}
                   onBackHome={() => {
                     setJobActionError(null);
                     setSelectedProject(null);
                     setProjectViewMode('range');
                   }}
                   onOpenDiagnostics={() => navigateLegacyTab('diagnostics')}
-                  onOpenComponents={() => navigateLegacyTab('components')}
                   onProjectUpdated={(updated) => setSelectedProject(updated)}
                   onStartGenerate={handleStartGenerate}
-                  onCancelJob={handleCancelJob}
-                  onRetryJob={handleRetryJob}
-                  onOpenEditor={() => setProjectViewMode('editor')}
+                  onNavigateDownloading={(updatedProj) => {
+                    setSelectedProject(updatedProj);
+                    setProjectViewMode('downloading');
+                  }}
                 />
               )}
+              {activeRoute === 'projects' &&
+                selectedProject &&
+                projectViewMode === 'downloading' && (
+                  <DownloadProgressView
+                    locale={locale}
+                    project={selectedProject}
+                    job={selectedProjectJob}
+                    liveEvent={selectedProjectJobEvent}
+                    busyError={jobActionError}
+                    onCancelJob={handleCancelJob}
+                    onRetryJob={handleRetryJob}
+                    onOpenEditor={() => setProjectViewMode('editor')}
+                    onPickAnotherRange={() => setProjectViewMode('range')}
+                    onNavigateRepair={() => navigateLegacyTab('components')}
+                    onNavigateDiagnostics={() => navigateLegacyTab('diagnostics')}
+                  />
+                )}
               {activeRoute === 'projects' && selectedProject && projectViewMode === 'editor' && (
                 <EditorView
                   locale={locale}
@@ -912,6 +1065,35 @@ export function App() {
                 onClose={() => setShowNoticeFromSettings(false)}
               />
             )}
+
+            <Dialog
+              open={closeConfirmOpen}
+              onClose={() => setCloseConfirmOpen(false)}
+              locale={locale}
+              data-testid="close-confirm-job-dialog"
+              title={t('closeGuard.title', undefined, locale)}
+              description={t('closeGuard.body', undefined, locale)}
+              footer={
+                <>
+                  <Button variant="secondary" size="32" onClick={() => setCloseConfirmOpen(false)}>
+                    {t('closeGuard.stay', undefined, locale)}
+                  </Button>
+                  <Button
+                    variant="danger"
+                    size="32"
+                    loading={closingApp}
+                    data-testid="close-confirm-cancel-btn"
+                    onClick={() => void handleConfirmCloseAndCancel()}
+                  >
+                    {t('closeGuard.closeAndCancel', undefined, locale)}
+                  </Button>
+                </>
+              }
+            >
+              <span className="text-[12px] text-kw-text-muted">
+                {activeJob ? activeJob.stage : ''}
+              </span>
+            </Dialog>
 
             {/* Debug Panel stays strictly debug-only behind import.meta.env.DEV */}
             {import.meta.env.DEV && (
