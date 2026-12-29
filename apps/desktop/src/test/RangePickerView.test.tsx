@@ -5,7 +5,9 @@ import { CommandPalette, CommandRegistryProvider, useCommandRegistry } from '../
 
 function PaletteOpener() {
   const ctx = useCommandRegistry();
-  return <CommandPalette open={true} onClose={vi.fn()} commands={ctx?.commands ?? []} locale="id" />;
+  return (
+    <CommandPalette open={true} onClose={vi.fn()} commands={ctx?.commands ?? []} locale="id" />
+  );
 }
 import { RangePickerView } from '../components/RangePickerView';
 import { commands, JobRecord, PreviewConfigResponse, ProjectRecord } from '../ipc/bindings';
@@ -637,7 +639,9 @@ describe('RangePickerView UI (M2.2 dual bars, shortcuts, palette, fallback, pers
     expect(screen.getByTestId('command-palette')).toHaveTextContent('Set mulai di sini');
     expect(screen.getByTestId('command-palette')).toHaveTextContent('Set akhir di sini');
     expect(screen.getByTestId('command-palette')).toHaveTextContent('Geser mulai −1 dtk');
-    expect(screen.getByTestId('command-palette')).toHaveTextContent('Putar / hentikan loop rentang');
+    expect(screen.getByTestId('command-palette')).toHaveTextContent(
+      'Putar / hentikan loop rentang'
+    );
   });
 
   it('disables Set di sini during ads and shows calm max-range warning disabling Lanjut ke unduh', async () => {

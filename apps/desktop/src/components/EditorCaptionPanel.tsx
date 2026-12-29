@@ -90,9 +90,7 @@ export function EditorCaptionPanel({
   const visibleStart = useVirtualization
     ? Math.max(0, Math.floor(scrollTop / ESTIMATED_CUE_HEIGHT_PX) - VIRTUAL_OVERSCAN_CUES)
     : 0;
-  const visibleEnd = useVirtualization
-    ? Math.min(cues.length, visibleStart + 14)
-    : cues.length;
+  const visibleEnd = useVirtualization ? Math.min(cues.length, visibleStart + 14) : cues.length;
   const visibleCues = cues.slice(visibleStart, visibleEnd);
   const topPadPx = useVirtualization ? visibleStart * ESTIMATED_CUE_HEIGHT_PX : 0;
   const bottomPadPx = useVirtualization
@@ -225,7 +223,9 @@ export function EditorCaptionPanel({
           role="alert"
           className="bg-kw-warning-weak border border-kw-warning/40 text-kw-text rounded-kw-md px-3 py-2.5 space-y-2"
         >
-          <p className="text-[12px] leading-4">{t('editor.captions.staleBanner', undefined, locale)}</p>
+          <p className="text-[12px] leading-4">
+            {t('editor.captions.staleBanner', undefined, locale)}
+          </p>
           <Button
             variant="primary"
             size="28"
@@ -753,7 +753,11 @@ export function EditorCaptionPanel({
                                 <button
                                   type="button"
                                   data-testid={`btn-nudge-minus-${w.id}`}
-                                  aria-label={t('editor.captions.nudgeMinusAria', undefined, locale)}
+                                  aria-label={t(
+                                    'editor.captions.nudgeMinusAria',
+                                    undefined,
+                                    locale
+                                  )}
                                   disabled={editingDisabled}
                                   onClick={() =>
                                     onDispatch({

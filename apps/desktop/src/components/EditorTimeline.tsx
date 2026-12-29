@@ -92,7 +92,10 @@ export function EditorTimeline({
 
   const zoom = controlledZoom ?? internalZoom;
   const setZoom = (next: number) => {
-    const clamped = Math.max(MIN_TIMELINE_ZOOM, Math.min(MAX_TIMELINE_ZOOM, Number(next.toFixed(2))));
+    const clamped = Math.max(
+      MIN_TIMELINE_ZOOM,
+      Math.min(MAX_TIMELINE_ZOOM, Number(next.toFixed(2)))
+    );
     if (onZoomChange) onZoomChange(clamped);
     else setInternalZoom(clamped);
   };
@@ -180,19 +183,18 @@ export function EditorTimeline({
     }
   };
 
-  const handleHandleKeyDown =
-    (edge: 'in' | 'out') => (ev: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (editingDisabled) return;
-      if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      const dir = ev.key === 'ArrowRight' ? 1 : -1;
-      if (ev.shiftKey) {
-        onNudgeSecond(edge, dir);
-      } else {
-        onNudgeFrame(edge, dir);
-      }
-    };
+  const handleHandleKeyDown = (edge: 'in' | 'out') => (ev: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (editingDisabled) return;
+    if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const dir = ev.key === 'ArrowRight' ? 1 : -1;
+    if (ev.shiftKey) {
+      onNudgeSecond(edge, dir);
+    } else {
+      onNudgeFrame(edge, dir);
+    }
+  };
 
   const handleResizeStart = (ev: ReactMouseEvent<HTMLDivElement>) => {
     if (!onHeightChange || !heightPx) return;
@@ -268,7 +270,9 @@ export function EditorTimeline({
             {t('editor.trim.selectedLabel', undefined, locale)}{' '}
             <strong
               data-testid="editor-selected-duration"
-              className={exceedsMaxClip ? 'text-kw-warning font-medium' : 'text-kw-text font-medium'}
+              className={
+                exceedsMaxClip ? 'text-kw-warning font-medium' : 'text-kw-text font-medium'
+              }
             >
               {formatFrameTimecodeMs(selectedMs)}
             </strong>
@@ -366,12 +370,11 @@ export function EditorTimeline({
       </div>
 
       {/* Scrollable zoomable ruler + filmstrip track */}
-      <div
-        ref={scrollRef}
-        onWheel={handleWheelZoom}
-        className="w-full overflow-x-auto pb-0.5"
-      >
-        <div style={{ width: `${Math.round(zoom * 100)}%`, minWidth: '100%' }} className="space-y-1">
+      <div ref={scrollRef} onWheel={handleWheelZoom} className="w-full overflow-x-auto pb-0.5">
+        <div
+          style={{ width: `${Math.round(zoom * 100)}%`, minWidth: '100%' }}
+          className="space-y-1"
+        >
           {/* Mono time ruler */}
           <div
             aria-hidden="true"
@@ -382,7 +385,11 @@ export function EditorTimeline({
                 key={`${tick.label}-${idx}`}
                 style={{ left: `${tick.pct}%` }}
                 className={`absolute top-0 ${
-                  idx === 0 ? '' : idx === rulerTicks.length - 1 ? '-translate-x-full' : '-translate-x-1/2'
+                  idx === 0
+                    ? ''
+                    : idx === rulerTicks.length - 1
+                      ? '-translate-x-full'
+                      : '-translate-x-1/2'
                 }`}
               >
                 {tick.label}
@@ -477,7 +484,9 @@ export function EditorTimeline({
                 setDragTarget('in');
               }}
               className={`absolute inset-y-0 -ml-1.5 w-3 bg-kw-accent z-10 flex items-center justify-center rounded-l-kw-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-text ${
-                editingDisabled ? 'opacity-50 cursor-not-allowed' : 'hover:bg-kw-accent-hover cursor-ew-resize'
+                editingDisabled
+                  ? 'opacity-50 cursor-not-allowed'
+                  : 'hover:bg-kw-accent-hover cursor-ew-resize'
               }`}
             >
               <span className="w-0.5 h-5 bg-kw-on-accent rounded-kw-full" />
@@ -502,7 +511,9 @@ export function EditorTimeline({
                 setDragTarget('out');
               }}
               className={`absolute inset-y-0 -ml-1.5 w-3 bg-kw-accent z-10 flex items-center justify-center rounded-r-kw-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kw-text ${
-                editingDisabled ? 'opacity-50 cursor-not-allowed' : 'hover:bg-kw-accent-hover cursor-ew-resize'
+                editingDisabled
+                  ? 'opacity-50 cursor-not-allowed'
+                  : 'hover:bg-kw-accent-hover cursor-ew-resize'
               }`}
             >
               <span className="w-0.5 h-5 bg-kw-on-accent rounded-kw-full" />

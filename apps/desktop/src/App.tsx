@@ -824,9 +824,7 @@ export function App() {
             headerChipEvent={headerChipEvent}
             onClickActivityChip={(projectId) => void handleOpenJobProject(projectId)}
             fullBleed={
-              activeRoute === 'projects' &&
-              Boolean(selectedProject) &&
-              projectViewMode === 'editor'
+              activeRoute === 'projects' && Boolean(selectedProject) && projectViewMode === 'editor'
             }
           >
             {/* Top Crash Recovery Banner */}

@@ -192,11 +192,7 @@ export function ExportPanel({
                     >
                       {t('editor.export.openFolderButton', undefined, locale)}
                     </Button>
-                    <Button
-                      variant="secondary"
-                      size="28"
-                      onClick={() => void onPlayFile(histPath)}
-                    >
+                    <Button variant="secondary" size="28" onClick={() => void onPlayFile(histPath)}>
                       {t('editor.export.playButton', undefined, locale)}
                     </Button>
                   </div>
@@ -246,7 +242,6 @@ export function ExportPanel({
         maxWidthClass="max-w-xl"
         data-testid="export-confirm-panel"
         title={t('editor.export.confirmTitle', undefined, locale)}
-        description={t('editor.export.confirmFreeNote', undefined, locale)}
         footer={
           <>
             <Button
@@ -281,7 +276,9 @@ export function ExportPanel({
             <div className="flex items-center justify-between px-3 py-2 text-kw-text">
               <span className="inline-flex items-center gap-2">
                 <Check size={14} strokeWidth={1.75} className="text-kw-accent" aria-hidden="true" />
-                <span>{t('editor.exportChecklist.durationRow', { duration: durLabel }, locale)}</span>
+                <span>
+                  {t('editor.exportChecklist.durationRow', { duration: durLabel }, locale)}
+                </span>
               </span>
               <span className="font-mono kw-tnum text-kw-text-muted">{'1080×1920'}</span>
             </div>
@@ -290,7 +287,10 @@ export function ExportPanel({
               className="flex items-center justify-between px-3 py-2 text-kw-text"
             >
               <span>{t('editor.export.confirmEstimatedSize', { size: estSizeLabel }, locale)}</span>
-              <span data-testid="export-confirm-estimated-time" className="font-mono kw-tnum text-kw-text-muted">
+              <span
+                data-testid="export-confirm-estimated-time"
+                className="font-mono kw-tnum text-kw-text-muted"
+              >
                 {t('editor.export.confirmEstimatedTime', { time: estTimeLabel }, locale)}
               </span>
             </div>
@@ -298,12 +298,11 @@ export function ExportPanel({
               data-testid="export-confirm-encoder"
               className="flex items-center justify-between px-3 py-2 text-kw-text-muted"
             >
-              <span>{t('editor.export.confirmEncoder', { encoder: resolvedEncoderLabel }, locale)}</span>
+              <span>
+                {t('editor.export.confirmEncoder', { encoder: resolvedEncoderLabel }, locale)}
+              </span>
             </div>
-            <div
-              data-testid="export-confirm-output-dir"
-              className="px-3 py-2 text-kw-text-muted"
-            >
+            <div data-testid="export-confirm-output-dir" className="px-3 py-2 text-kw-text-muted">
               {t('editor.export.confirmOutputDir', undefined, locale)}{' '}
               <span className="font-mono kw-tnum text-kw-text break-all">{outputDir}</span>
             </div>
@@ -311,15 +310,17 @@ export function ExportPanel({
               data-testid="export-checklist-placeholder"
               className="flex items-center gap-2 px-3 py-2 text-kw-text-muted"
             >
-              <Info size={14} strokeWidth={1.5} className="text-kw-info shrink-0" aria-hidden="true" />
+              <Info
+                size={14}
+                strokeWidth={1.5}
+                className="text-kw-info shrink-0"
+                aria-hidden="true"
+              />
               <span>{t('editor.exportChecklist.noTemplate', undefined, locale)}</span>
             </div>
           </Panel>
 
-          <div
-            data-testid="export-free-note"
-            className="text-[11px] text-kw-accent"
-          >
+          <div data-testid="export-free-note" className="text-[11px] text-kw-accent">
             {t('editor.export.confirmFreeNote', undefined, locale)}
           </div>
 
@@ -457,8 +458,8 @@ export function ExportPanel({
                 { current: currentStageIdx + 1, total: EXPORT_STAGES.length },
                 locale
               )}{' '}
-              · <strong className="font-mono kw-tnum text-[18px]">{Math.round(overallPct)}%</strong> ·{' '}
-              <span className="text-kw-text-muted">{etaText}</span>
+              · <strong className="font-mono kw-tnum text-[18px]">{Math.round(overallPct)}%</strong>{' '}
+              · <span className="text-kw-text-muted">{etaText}</span>
             </span>
             {rateText && (
               <span data-testid="export-rate-text" className="text-kw-text-muted font-mono kw-tnum">
@@ -503,11 +504,7 @@ export function ExportPanel({
           className="bg-kw-warning-weak border border-kw-warning/40 text-kw-text rounded-kw-md px-3 py-2 flex flex-wrap items-center justify-between gap-2"
         >
           <span>{t('job.stallRetryHint', undefined, locale)}</span>
-          <Button
-            variant="secondary"
-            size="28"
-            onClick={() => void handleConfirmCancel()}
-          >
+          <Button variant="secondary" size="28" onClick={() => void handleConfirmCancel()}>
             {t('editor.export.cancelButton', undefined, locale)}
           </Button>
         </div>
@@ -598,7 +595,9 @@ export function ExportPanel({
                 )}
               </div>
             )}
-            {encoder && <div>{t('editor.export.successEncoder', { encoder, preset }, locale)}</div>}
+            {encoder && preset && (
+              <div>{t('editor.export.successEncoder', { encoder, preset }, locale)}</div>
+            )}
             {fileSizeBytes > 0 && (
               <div>
                 {t(

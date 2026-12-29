@@ -73,7 +73,17 @@ import {
   ProjectRecord,
   ThumbnailProgressEvent,
 } from '../ipc/bindings';
-import { Banner, Button, Chip, Dialog, IconButton, Logo, Panel, Skeleton, toErrorBannerModel } from '../ui';
+import {
+  Banner,
+  Button,
+  Chip,
+  Dialog,
+  IconButton,
+  Logo,
+  Panel,
+  Skeleton,
+  toErrorBannerModel,
+} from '../ui';
 import { formatFrameTimecodeMs } from '../editor/frameMath';
 import { EditorCaptionPanel } from './EditorCaptionPanel';
 import { EditorTimeline, FilmstripStatus } from './EditorTimeline';
@@ -1518,11 +1528,7 @@ export function EditorView({
         ? 'editor.preview.qualityTierSedang'
         : 'editor.preview.qualityTierBuram';
   const qualityChipTone =
-    qualityInfo?.tier === 'baik'
-      ? 'accent'
-      : qualityInfo?.tier === 'sedang'
-        ? 'warning'
-        : 'danger';
+    qualityInfo?.tier === 'baik' ? 'accent' : qualityInfo?.tier === 'sedang' ? 'warning' : 'danger';
   const formattedUpscale = qualityInfo
     ? locale === 'id'
       ? qualityInfo.effectiveUpscaleFactor.toFixed(1).replace('.', ',')
@@ -1538,7 +1544,11 @@ export function EditorView({
           <div className="text-[11px] font-medium uppercase tracking-wider text-kw-text-muted">
             {t('editor.layout.title', undefined, locale)}
           </div>
-          <div className="grid grid-cols-3 gap-1.5" role="group" aria-label={t('editor.layout.title', undefined, locale)}>
+          <div
+            className="grid grid-cols-3 gap-1.5"
+            role="group"
+            aria-label={t('editor.layout.title', undefined, locale)}
+          >
             <button
               type="button"
               data-testid="layout-option-fill"
@@ -1839,7 +1849,7 @@ export function EditorView({
         decodeError ||
         isExportActive) && (
         <div className="shrink-0 max-h-[42vh] overflow-y-auto px-3 pt-2 space-y-2">
-          {isExportActive && (
+          {isExportActive && exportMode !== 'running' && (
             <div className="text-[11px] text-kw-warning px-2">
               {t('editor.export.editingBlockedNotice', undefined, locale)}
             </div>

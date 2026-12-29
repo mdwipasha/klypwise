@@ -79,7 +79,11 @@ export function formatRateDisplay(
   if (!rate || !Number.isFinite(rate.value) || rate.value <= 0) {
     return null;
   }
-  if (rate.unit === 'media_seconds_per_sec' || rate.unit === 'realtime') {
+  if (
+    rate.unit === 'media_seconds_per_sec' ||
+    rate.unit === 'realtime' ||
+    rate.unit === 'x_realtime'
+  ) {
     return t('job.rateRealtime', { speed: formatDecimalLocale(rate.value, 2, locale) }, locale);
   }
   return `${formatDecimalLocale(rate.value, 1, locale)} ${rate.unit}`;
