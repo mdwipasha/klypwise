@@ -5,4 +5,4 @@ edition = "2021"
 
 [dependencies]
 klypwise-desktop = { package = "klypwise-desktop", path = "../.." }
-tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "=1.55.1", features = ["rt-multi-thread", "macros", "time"] }
