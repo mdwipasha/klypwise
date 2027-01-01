@@ -19,7 +19,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install pnpm
         uses: pnpm/action-setup@v6
@@ -27,7 +27,7 @@ jobs:
           version: 11.16.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: 'pnpm'
@@ -63,7 +63,7 @@ jobs:
           cargo audit --file apps\desktop\src-tauri\Cargo.lock > audit-reports\cargo-audit.txt 2>&1 || exit 0
 
       - name: Upload Audit Reports Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: audit-reports
           path: audit-reports/
@@ -76,7 +76,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install pnpm
         uses: pnpm/action-setup@v6
@@ -84,7 +84,7 @@ jobs:
           version: 11.16.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: 'pnpm'
@@ -201,7 +201,7 @@ jobs:
 
       - name: Upload Tauri Outdated Report Artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tauri-outdated-report
           path: tauri-reports/tauri-outdated-report.md
@@ -229,7 +229,7 @@ jobs:
 
       - name: Upload Playwright report on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-report
           path: apps/desktop/playwright-report/
@@ -248,7 +248,7 @@ jobs:
         run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --all
 
       - name: Cache Pinned Real Binaries (by inventory SHA-256)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: tools/dev-fixtures/real
           key: ${{ runner.os }}-pinned-components-${{ hashFiles('tools/src/fetch-pinned-components.js') }}
@@ -308,7 +308,7 @@ jobs:
           Write-Host "Release binary verified: strict isolation confirmed (zero dev commands, dev keys, or private keys present)."
 
       - name: Upload Desktop Binary Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: klypwise-desktop-binary
           path: apps/desktop/src-tauri/target/release/klypwise-desktop.exe
@@ -322,7 +322,7 @@ jobs:
       KLYPWISE_MIN_MANIFEST_SEQUENCE: '1'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install pnpm
         uses: pnpm/action-setup@v6
@@ -330,7 +330,7 @@ jobs:
           version: 11.16.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'pnpm'
@@ -346,7 +346,7 @@ jobs:
           workspaces: apps/desktop/src-tauri
 
       - name: Cache Pinned Components & Models (by SHA-256 inventory)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: tools/dev-fixtures/real
           key: ${{ runner.os }}-pinned-components-bundled-${{ hashFiles('tools/src/fetch-pinned-components.js') }}
